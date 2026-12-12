@@ -26,7 +26,13 @@ while (($#)); do
       (($# >= 2)) || usage
       domain=$2
       domain=${domain#http://}; domain=${domain#https://}; domain=${domain%%/*}; domain=${domain%%:*}
-      [[ $domain =~ ^[A-Za-z0-9.-]+$ && $domain != .* && $domain != *..* ]] || { echo "shadow-mcp wrap: invalid domain: $2" >&2; exit 2; }
+      valid_domain=true
+      [[ $domain =~ ^[A-Za-z0-9.-]+$ && $domain != .* && $domain != *..* ]] || valid_domain=false
+      IFS=. read -r -a domain_labels <<<"$domain"
+      for label in "${domain_labels[@]}"; do
+        [[ -n $label && ${#label} -le 63 && $label != -* && $label != *- ]] || valid_domain=false
+      done
+      [[ $valid_domain == true ]] || { echo "shadow-mcp wrap: invalid domain: $2" >&2; exit 2; }
       allow_domains+=("${domain,,}"); shift 2 ;;
     --allow-read) (($# >= 2)) || usage; allow_reads+=("$2"); shift 2 ;;
     --deny-read) (($# >= 2)) || usage; deny_reads+=("$2"); shift 2 ;;
@@ -55,16 +61,25 @@ if IFS= read -r first_line < "$command_path" && [[ $first_line == '#!'* ]]; then
   shebang_args=()
   read -r -a shebang_args <<<"${first_line#\#!}"
   interpreter=${shebang_args[0]:-}
-  interpreter_arg=${shebang_args[1]:-}
+  interpreter_args=("${shebang_args[@]:1}")
   if [[ $interpreter == /usr/bin/env || $interpreter == /bin/env ]]; then
-    [[ -n ${interpreter_arg:-} ]] || { echo "shadow-mcp wrap: env shebang has no interpreter" >&2; exit 126; }
-    interpreter=$(command -v -- "$interpreter_arg" || true)
-    interpreter_arg=''
+    ((${#interpreter_args[@]} > 0)) || { echo "shadow-mcp wrap: env shebang has no interpreter" >&2; exit 126; }
+    if [[ ${interpreter_args[0]} == -S ]]; then
+      ((${#interpreter_args[@]} > 1)) || { echo "shadow-mcp wrap: env -S shebang has no interpreter" >&2; exit 126; }
+      split_args=()
+      read -r -a split_args <<<"${interpreter_args[*]:1}"
+      interpreter=${split_args[0]:-}
+      interpreter_args=("${split_args[@]:1}")
+    else
+      [[ ${interpreter_args[0]} != -* ]] || { echo "shadow-mcp wrap: unsupported env shebang option: ${interpreter_args[0]}" >&2; exit 126; }
+      interpreter=${interpreter_args[0]}
+      interpreter_args=("${interpreter_args[@]:1}")
+    fi
   fi
   [[ $interpreter == /* ]] || interpreter=$(command -v -- "$interpreter" || true)
   [[ -n ${interpreter:-} && -x $interpreter ]] || { echo "shadow-mcp wrap: shebang interpreter unavailable" >&2; exit 126; }
   interpreter=$(readlink -f -- "$interpreter")
-  if [[ -n ${interpreter_arg:-} ]]; then command_args=("$interpreter" "$interpreter_arg" "$command_path" "${@:2}"); else command_args=("$interpreter" "$command_path" "${@:2}"); fi
+  command_args=("$interpreter" "${interpreter_args[@]}" "$command_path" "${@:2}")
   command_path=$interpreter
 fi
 
