@@ -664,7 +664,8 @@ void print_help() {
                  "--auto-deps statically inspects PT_INTERP and recursive DT_NEEDED metadata\n"
                  "with readelf, resolves only trusted system paths, and fails closed when a\n"
                  "dependency is missing; it never executes the inspected binary.\n"
-                 "--proxy-url passes only HTTP(S)_PROXY and ALL_PROXY for the local broker.\n";
+                 "--proxy-url passes only uppercase/lowercase proxy variables and NO_PROXY\n"
+                 "for the local broker.\n";
 }
 
 Config parse_args(int argc, char** argv) {
@@ -776,7 +777,11 @@ int check_support() {
         environment_values.push_back("HTTP_PROXY=" + config.proxy_url);
         environment_values.push_back("HTTPS_PROXY=" + config.proxy_url);
         environment_values.push_back("ALL_PROXY=" + config.proxy_url);
+        environment_values.push_back("http_proxy=" + config.proxy_url);
+        environment_values.push_back("https_proxy=" + config.proxy_url);
+        environment_values.push_back("all_proxy=" + config.proxy_url);
         environment_values.push_back("NO_PROXY=127.0.0.1,localhost");
+        environment_values.push_back("no_proxy=127.0.0.1,localhost");
     }
     std::vector<char*> environment;
     environment.reserve(environment_values.size() + 1);

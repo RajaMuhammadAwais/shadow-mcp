@@ -26,9 +26,15 @@ std::string shell_quote(const std::string& value) {
 }
 
 std::string run_readelf(const char* mode, const fs::path& file) {
-    const char* readelf_path = "/usr/bin/readelf";
-    if (::access(readelf_path, X_OK) != 0) {
-        throw std::runtime_error("trusted /usr/bin/readelf is unavailable");
+    const char* readelf_path = nullptr;
+    for (const char* candidate : {"/usr/bin/readelf", "/bin/readelf"}) {
+        if (::access(candidate, X_OK) == 0) {
+            readelf_path = candidate;
+            break;
+        }
+    }
+    if (readelf_path == nullptr) {
+        throw std::runtime_error("trusted readelf is unavailable in /usr/bin or /bin");
     }
     const std::string command = std::string(readelf_path) + " " + mode + " -- " + shell_quote(file.string()) + " 2>/dev/null";
     FILE* pipe = ::popen(command.c_str(), "r");

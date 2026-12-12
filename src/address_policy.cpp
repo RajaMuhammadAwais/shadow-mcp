@@ -16,7 +16,8 @@ bool public_ipv4(std::uint32_t ip) {
     if (b0 == 100 && b1 >= 64 && b1 <= 127) return false;  // Shared address space.
     if (b0 == 169 && b1 == 254) return false;              // Link-local.
     if (b0 == 172 && b1 >= 16 && b1 <= 31) return false;
-    if (b0 == 192 && (b1 == 168 || (b1 == 0 && (b2 == 0 || b2 == 2)) || (b1 == 88 && b2 == 99))) return false;
+    if (b0 == 192 && (b1 == 0 || b1 == 168 || (b1 == 88 && b2 == 99) ||
+                      (b1 == 31 && b2 == 196) || (b1 == 52 && b2 == 193))) return false;
     if (b0 == 198 && (b1 == 18 || b1 == 19 || (b1 == 51 && b2 == 100))) return false;
     if (b0 == 203 && b1 == 0 && b2 == 113) return false;
     return true;

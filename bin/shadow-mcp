@@ -57,7 +57,9 @@ if [[ $command_path != */* ]]; then command_path=$(command -v -- "$command_path"
 [[ -n $command_path && -f $command_path ]] || { echo "shadow-mcp wrap: command not found: $1" >&2; exit 127; }
 command_path=$(readlink -f -- "$command_path")
 command_args=("$command_path" "${@:2}")
+script_path=''
 if IFS= read -r first_line < "$command_path" && [[ $first_line == '#!'* ]]; then
+  script_path=$command_path
   shebang_args=()
   read -r -a shebang_args <<<"${first_line#\#!}"
   interpreter=${shebang_args[0]:-}
@@ -81,6 +83,9 @@ if IFS= read -r first_line < "$command_path" && [[ $first_line == '#!'* ]]; then
   interpreter=$(readlink -f -- "$interpreter")
   command_args=("$interpreter" "${interpreter_args[@]}" "$command_path" "${@:2}")
   command_path=$interpreter
+fi
+if [[ -n $script_path ]]; then
+  allow_reads+=("$script_path")
 fi
 
 policy=$(mktemp)
