@@ -21,7 +21,7 @@ bool public_ipv4(std::uint32_t ip) {
     if (b0 == 203 && b1 == 0 && b2 == 113) return false;
     return true;
 }
-}
+}  // namespace
 
 bool is_public_destination(const sockaddr* address) {
     if (address == nullptr) return false;
@@ -46,11 +46,11 @@ bool is_public_destination(const sockaddr* address) {
 
     // Conservatively reject special-purpose ranges whose reachability is false,
     // unspecified, or reserved by IANA, including documentation and 6to4 space.
-    if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && (bytes[3] & 0xfe) == 0x00) return false; // 2001::/23
+    if (bytes[0] == 0x20 && bytes[1] == 0x01 && (bytes[2] & 0xfe) == 0x00) return false; // 2001::/23
     if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x02 && bytes[4] == 0 && bytes[5] == 0) return false; // 2001:2::/48
     if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8) return false; // 2001:db8::/32
     if (bytes[0] == 0x20 && bytes[1] == 0x02) return false; // 2002::/16, 6to4
-    if (bytes[0] == 0x3f && (bytes[1] & 0xf0) == 0xf0) return false; // 3fff::/20 documentation
+    if (bytes[0] == 0x3f && bytes[1] == 0xff && (bytes[2] & 0xf0) == 0x00) return false; // 3fff::/20 documentation
     return true;
 }
 

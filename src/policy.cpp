@@ -1,6 +1,7 @@
 #include "shadow/policy.hpp"
 
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -21,6 +22,18 @@ bool is_valid_dns_name(const std::string& host) {
     if (host.front() == '.' || host.back() == '.') return false;
     in_addr ipv4{};
     if (::inet_pton(AF_INET, host.c_str(), &ipv4) == 1) return false;
+
+    // Resolvers may accept legacy IPv4 spellings such as 127.1, octal,
+    // hexadecimal, or a single integer. Reject any host they parse as numeric.
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_flags = AI_NUMERICHOST;
+    addrinfo* numeric_result = nullptr;
+    if (::getaddrinfo(host.c_str(), nullptr, &hints, &numeric_result) == 0) {
+        ::freeaddrinfo(numeric_result);
+        return false;
+    }
+
     std::size_t label_start = 0;
     while (label_start < host.size()) {
         const auto dot = host.find('.', label_start);

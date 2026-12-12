@@ -43,7 +43,7 @@ Use fanotify only as an optional event/permission monitor for cases that need fi
 
 ### Network boundary
 
-The egress broker binds only to loopback and accepts CONNECT for TCP port 443. The current prototype requires an explicit hostname allowlist, rejects IP literals and local names, resolves once, screens common non-global and special-purpose destination ranges, connects to the vetted resolved sockaddr, and relays bytes without decrypting TLS. Policy decisions are emitted as JSON Lines without payloads or credentials. The address filter uses a conservative subset of IANA registry semantics; it is not a complete routability oracle.
+The egress broker binds only to loopback and accepts CONNECT for TCP port 443. The current prototype requires an explicit hostname allowlist, rejects strict and legacy numeric IP spellings and local names, resolves the hostname as an absolute DNS name, screens common non-global and special-purpose destination ranges, connects to the vetted resolved sockaddr, and relays bytes without decrypting TLS. The tunnel preserves half-closes and bounds writes to a non-reading peer. Policy decisions are emitted as JSON Lines without payloads or credentials. The address filter uses a conservative subset of IANA registry semantics; it is not a complete routability oracle. DNS uses synchronous `getaddrinfo()` and can exceed the TCP connect-attempt deadline.
 
 Production must add a kernel guard around the agent cgroup so direct sockets are denied and only the broker endpoint can be reached. Linux cgroup socket-address BPF programs provide connect4/connect6 hooks for per-destination address/port decisions; the proxy remains the layer that understands hostnames. A design must handle DNS inside the broker, IPv4 and IPv6, process descendants, IPv6 escape paths, inherited sockets, and the agent's ability to move out of the cgroup. Do not rely on proxy environment variables alone.
 
@@ -57,7 +57,7 @@ Audit records contain time, action, process identity when available, canonical d
 
 ## Prototype behavior
 
-`shadow-mcp-proxy` implements a small HTTP/1.x CONNECT proxy. It binds to `127.0.0.1`, requires an allowlist file, permits only DNS names on port 443, screens common IANA non-global/special-purpose addresses after DNS resolution, limits active clients, and writes decision-only audit events to stdout. It does not inspect TLS, parse ordinary HTTP requests, apply file controls, launch agents, or prevent direct network access around the proxy.
+`shadow-mcp-proxy` implements a small HTTP/1.x CONNECT proxy. It binds to `127.0.0.1`, requires an allowlist file, permits only DNS names on port 443, caps completed request headers at 16 KiB, screens common IANA non-global/special-purpose addresses after DNS resolution, limits active clients, preserves tunnel half-closes, bounds blocked writes, and writes decision-only audit events to stdout. DNS resolution remains synchronous and does not have a hard deadline. It does not inspect TLS, parse ordinary HTTP requests, apply file controls, launch agents, or prevent direct network access around the proxy.
 
 Example:
 
@@ -84,4 +84,5 @@ The shell example is convenience wiring, not a bypass-resistant enforcement mode
 - The proxy denies disallowed hostnames and ports and screens tested loopback, link-local, private, documentation, benchmarking, and reserved destination ranges.
 - Policy or kernel feature unavailability is surfaced and never silently downgrades enforcement.
 - Audit logs identify allow/deny decisions without capturing content or credentials, and report any event loss.
-- Tests cover malformed requests, oversized headers, concurrency exhaustion, DNS failures, DNS answer filtering, and policy reload behavior.
+- Current regression tests cover malformed requests, the exact and exceeded header-size boundary, numeric address spellings, IPv6 special-prefix boundaries, tunnel half-closes, write backpressure, and Linux descriptor-pressure recovery.
+- Release-gate tests still need controlled DNS failures and answer filtering; policy-reload tests apply only if policy reload is implemented.

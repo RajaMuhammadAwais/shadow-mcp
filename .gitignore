@@ -7,3 +7,5 @@ policy_tests
 policy_tests-asan
 address_policy_tests
 address_policy_tests-asan
+tunnel_tests
+tunnel_tests-asan

@@ -8,7 +8,7 @@ Shadow-MCP is a Linux-first **AI agent security** project for local MCP servers 
 
 The current proxy only mediates traffic from clients configured to use it. An agent can ignore `HTTP_PROXY` or `HTTPS_PROXY` and open direct sockets. Filesystem access controls, an agent launcher, and kernel-enforced egress restrictions are not implemented. Do not rely on this prototype to protect secrets on a production workstation.
 
-The proxy binds to `127.0.0.1`, requires an explicit hostname allowlist, accepts HTTP/1.x `CONNECT` requests to TCP port 443, rejects IP literals and local names, screens common special-purpose destination ranges after DNS resolution, and writes decision-only JSON Lines to stdout. It does not decrypt TLS, inspect HTTPS request data, or log credentials.
+The proxy binds to `127.0.0.1`, requires an explicit hostname allowlist, accepts HTTP/1.x `CONNECT` requests to TCP port 443, rejects IP literals and local names, screens common special-purpose destination ranges after DNS resolution, and writes decision-only JSON Lines to stdout. It does not decrypt TLS, inspect HTTPS request data, or log credentials. DNS resolution still uses synchronous `getaddrinfo()` and is not covered by the TCP connect-attempt timeout.
 
 ## Build and test
 
@@ -24,14 +24,19 @@ Or build directly with GCC or Clang:
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wconversion -Iinclude \
-  src/main.cpp src/proxy.cpp src/policy.cpp src/address_policy.cpp -pthread -o shadow-mcp-proxy
+  src/main.cpp src/proxy.cpp src/tunnel.cpp src/policy.cpp src/address_policy.cpp -pthread -o shadow-mcp-proxy
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/policy_test.cpp src/policy.cpp src/address_policy.cpp -o policy_tests
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/address_policy_test.cpp src/address_policy.cpp -o address_policy_tests
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
+  tests/tunnel_test.cpp src/tunnel.cpp -pthread -o tunnel_tests
 ./policy_tests
 ./address_policy_tests
+./tunnel_tests
 python3 tests/proxy_smoke.py ./shadow-mcp-proxy
+# Linux-only: exercise recovery after file-descriptor exhaustion.
+python3 tests/proxy_fd_pressure.py ./shadow-mcp-proxy
 ```
 
 ## Run the local MCP security proxy
@@ -58,7 +63,7 @@ This environment-variable setup is convenience wiring, not enforcement. The clie
 
 ## Project status
 
-Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, decision-only audit, policy and IPv4/IPv6 unit tests, and proxy smoke tests. Not implemented: Landlock filesystem sandbox, cgroup/eBPF direct-egress prevention, fanotify monitoring, policy reload, GUI, or background service.
+Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, decision-only audit, policy and IPv4/IPv6 unit tests, TCP tunnel regression tests, proxy request/header smoke tests, and Linux descriptor-pressure recovery test. Not implemented: Landlock filesystem sandbox, cgroup/eBPF direct-egress prevention, fanotify monitoring, policy reload, GUI, or background service.
 
 Built and tested in an ARM64 Linux sandbox. The code is not yet a production security product and has not been externally audited.
 

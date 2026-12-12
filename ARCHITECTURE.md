@@ -51,7 +51,7 @@ Evaluate fanotify as an additional audit or permission hook, not as the primary 
 
 ### Network access
 
-The C++ broker binds to loopback, accepts only `CONNECT`, requires an explicit hostname allowlist, denies ports other than 443 by default, resolves DNS, rejects common non-global and special-purpose destination ranges, and avoids logging payloads. It connects to the selected resolved socket address rather than resolving the hostname a second time. HTTPS content remains encrypted inside an ordinary CONNECT tunnel. [7] [9] [10]
+The C++ broker binds to loopback, accepts only `CONNECT`, requires an explicit hostname allowlist, denies ports other than 443 by default, resolves the target as an absolute DNS name (not a search-list-relative name), rejects numeric address spellings and common non-global/special-purpose destination ranges, and avoids logging payloads. It connects to a screened resolved socket address rather than resolving the hostname a second time. Address-candidate connects share a deadline, but the system `getaddrinfo()` call is synchronous and is not bounded by that deadline. HTTPS content remains encrypted inside an ordinary CONNECT tunnel. [7] [9] [10]
 
 **Preventing bypass requires kernel enforcement.** Launch the agent in an isolated cgroup or network namespace. A kernel guard should deny direct outbound sockets and allow connections only to the broker endpoint. Keep hostname policy in the broker; a socket-level rule is not a substitute for hostname authorization. Test IPv4, IPv6, DNS, child processes, inherited sockets, and attempts to escape the cgroup before claiming egress enforcement. Linux provides cgroup `connect4` and `connect6` hooks; BPF LSM and cgroup eBPF also require host support and privileges. Runtime capability checks and a documented fallback belong in the design. [5] [8]
 
@@ -67,10 +67,11 @@ Audit records currently contain a timestamp, action, host, port, and reason. The
 
 - C++17 loopback-only HTTPS `CONNECT` proxy.
 - Explicit exact and wildcard hostname allowlist with default-deny behavior.
-- TCP port 443 restriction; IP literals and localhost/mDNS names are rejected.
+- TCP port 443 restriction; strict and legacy numeric IP spellings, localhost, and mDNS names are rejected.
 - Common non-global and special-purpose destinations are screened after DNS resolution.
-- Concurrent connection limit and decision-only JSON Lines output.
-- Unit tests for hostname policy and an integration smoke test for proxy denials.
+- Bidirectional tunnel preserves TCP half-closes and bounds writes to non-reading peers.
+- Completed request headers are capped; decision-only JSON Lines output and a concurrent connection limit are applied.
+- Tests cover hostname/address policy, tunnel shutdown/backpressure, proxy request/header denials, and Linux descriptor-pressure recovery.
 
 Not implemented: agent launcher, Landlock rules, cgroup/eBPF egress lock, fanotify monitoring, TLS decryption, policy reload, GUI, or persistent service. Setting proxy environment variables is convenience wiring, not enforcement.
 

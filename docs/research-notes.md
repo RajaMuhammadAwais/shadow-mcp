@@ -22,3 +22,6 @@
   - Experimental taxonomy includes direct and indirect tool injection. It discusses file-related attacks, trust in tool descriptions, shared context, and difficulty distinguishing data from instructions. These findings inform threat modeling, not kernel enforcement.
 - MDN HTTP CONNECT: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/CONNECT
   - CONNECT creates a tunnel and relays data. A non-intercepting proxy can enforce destination authority policy, but does not inspect HTTPS application payloads.
+
+
+- IPv6 prefix-boundary verification, retrieved 2026-12-12: the IANA registry lists `2001::/23` as not globally reachable except where a more-specific allocation overrides it, and `3fff::/20` as documentation space with destination, forwarding, and global reachability set to false. The classifier conservatively rejects the full `2001::/23`, including more-specific exceptions; the tests exercise both ends of that prefix and the `3fff::/20` boundary. IANA also marks `2001:20::/28` (ORCHIDv2) and `2001:30::/28` (Drone Remote ID) globally reachable, although the conservative parent-prefix rule still denies them. Source: https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml

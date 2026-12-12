@@ -52,9 +52,16 @@ int main() {
     expect_v6("fe80::1", false);
     expect_v6("ff02::1", false);
     expect_v6("2001::1", false);
+    expect_v6("2001:100::1", false);
+    expect_v6("2001:1ff::1", false);
+    expect_v6("2001:200::1", true);
     expect_v6("2001:2::1", false);
     expect_v6("2001:db8::1", false);
     expect_v6("2002::1", false);
+    expect_v6("3ff0::1", true);
+    expect_v6("3ffe::1", true);
     expect_v6("3fff::1", false);
+    expect_v6("3fff:0fff::1", false);
+    expect_v6("3fff:1000::1", true);
     return 0;
 }

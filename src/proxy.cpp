@@ -1,5 +1,6 @@
 #include "shadow/address_policy.hpp"
 #include "shadow/policy.hpp"
+#include "shadow/tunnel.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -31,7 +32,6 @@ constexpr int kMaxHeaderBytes = 16 * 1024;
 constexpr int kMaxClients = 64;
 constexpr int kConnectTimeoutMs = 5000;
 constexpr int kRequestHeaderTimeoutMs = 10000;
-constexpr int kIdleTimeoutMs = 300000;
 std::atomic<int> active_clients{0};
 std::mutex log_mutex;
 
@@ -88,18 +88,24 @@ int connect_public(const std::string& host, unsigned short port, std::string& re
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
     addrinfo* result = nullptr;
+    std::string lookup_host = host;
+    if (lookup_host.empty() || lookup_host.back() != '.') lookup_host.push_back('.');
     const auto service = std::to_string(port);
-    const int gai = getaddrinfo(host.c_str(), service.c_str(), &hints, &result);
+    const int gai = getaddrinfo(lookup_host.c_str(), service.c_str(), &hints, &result);
     if (gai != 0) {
         reason = "dns_resolution_failed";
         return -1;
     }
 
+    // Apply one deadline to all resolved address candidates, rather than
+    // allowing each failed candidate a fresh full timeout.
+    const auto connect_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kConnectTimeoutMs);
     int connected = -1;
     bool saw_public = false;
     for (auto* item = result; item != nullptr; item = item->ai_next) {
         if (!shadow::is_public_destination(item->ai_addr)) continue;
         saw_public = true;
+        if (std::chrono::steady_clock::now() >= connect_deadline) break;
         int fd = ::socket(item->ai_family, item->ai_socktype | SOCK_CLOEXEC, item->ai_protocol);
         if (fd < 0) continue;
         const int old_flags = fcntl(fd, F_GETFL, 0);
@@ -109,15 +115,22 @@ int connect_public(const std::string& host, unsigned short port, std::string& re
         }
         int rc = ::connect(fd, item->ai_addr, item->ai_addrlen);
         if (rc < 0 && errno == EINPROGRESS) {
-            pollfd pfd{fd, POLLOUT, 0};
-            rc = ::poll(&pfd, 1, kConnectTimeoutMs);
-            if (rc > 0) {
-                int error = 0;
-                socklen_t len = sizeof(error);
-                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) < 0 || error != 0) rc = -1;
-                else rc = 0;
-            } else {
-                rc = -1;
+            for (;;) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    connect_deadline - std::chrono::steady_clock::now()).count();
+                if (remaining <= 0) { rc = -1; break; }
+                pollfd pfd{fd, POLLOUT, 0};
+                rc = ::poll(&pfd, 1, static_cast<int>(remaining));
+                if (rc < 0 && errno == EINTR) continue;
+                if (rc > 0) {
+                    int error = 0;
+                    socklen_t len = sizeof(error);
+                    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) < 0 || error != 0) rc = -1;
+                    else rc = 0;
+                } else {
+                    rc = -1;
+                }
+                break;
             }
         }
         if (rc == 0) {
@@ -148,6 +161,7 @@ bool read_request(int fd, std::string& request) {
         request.append(buffer.data(), static_cast<std::size_t>(n));
         const auto end = request.find("\r\n\r\n");
         if (end != std::string::npos) {
+            if (end + 4 > static_cast<std::size_t>(kMaxHeaderBytes)) return false;
             request.resize(end + 4);
             return true;
         }
@@ -175,25 +189,6 @@ bool parse_connect_target(const std::string& request, std::string& host, unsigne
         return false;
     }
     return shadow::is_valid_dns_name(shadow::normalize_host(host));
-}
-
-void relay(int client, int upstream) {
-    std::array<pollfd, 2> fds{{{client, POLLIN, 0}, {upstream, POLLIN, 0}}};
-    std::array<char, 16 * 1024> buffer{};
-    while (true) {
-        const int ready = ::poll(fds.data(), fds.size(), kIdleTimeoutMs);
-        if (ready <= 0) break;
-        bool stop = false;
-        for (auto& pfd : fds) {
-            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) { stop = true; break; }
-            if (pfd.revents & POLLIN) {
-                const int destination = pfd.fd == client ? upstream : client;
-                const auto n = ::recv(pfd.fd, buffer.data(), buffer.size(), 0);
-                if (n <= 0 || !send_all(destination, buffer.data(), static_cast<std::size_t>(n))) { stop = true; break; }
-            }
-        }
-        if (stop) break;
-    }
 }
 
 void handle_client(int client, const shadow::HostPolicy& policy) {
@@ -230,7 +225,7 @@ void handle_client(int client, const shadow::HostPolicy& policy) {
         return;
     }
     audit("allow", host, port, decision.reason);
-    relay(client, upstream);
+    shadow::detail::relay_bidirectional(client, upstream);
     ::close(upstream);
 }
 
@@ -270,12 +265,26 @@ int run_proxy(const std::string& allowlist_path, unsigned short port) {
         }
         std::cerr << "Shadow-MCP proxy listening on 127.0.0.1:" << port
                   << " (CONNECT :443 only; policy decisions logged as JSONL)\n";
+        bool accept_failed = false;
+        bool descriptor_pressure_logged = false;
         while (true) {
             const int client = ::accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
             if (client < 0) {
-                if (errno == EINTR) continue;
+                const int accept_error = errno;
+                if (accept_error == EINTR || accept_error == ECONNABORTED) continue;
+                if (accept_error == EMFILE || accept_error == ENFILE) {
+                    if (!descriptor_pressure_logged) {
+                        std::cerr << "accept4 temporarily unavailable: " << std::strerror(accept_error) << '\n';
+                        descriptor_pressure_logged = true;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    continue;
+                }
+                std::cerr << "accept4 failed: " << std::strerror(accept_error) << '\n';
+                accept_failed = true;
                 break;
             }
+            descriptor_pressure_logged = false;
             if (active_clients.fetch_add(1) >= kMaxClients) {
                 active_clients.fetch_sub(1);
                 respond(client, 503, "Service Unavailable");
@@ -283,13 +292,36 @@ int run_proxy(const std::string& allowlist_path, unsigned short port) {
                 audit("deny", "", 0, "connection_limit_reached");
                 continue;
             }
-            std::thread([client, &policy]() {
-                handle_client(client, policy);
-                ::close(client);
+            try {
+                std::thread worker([client, &policy]() {
+                    try {
+                        handle_client(client, policy);
+                    } catch (const std::exception& e) {
+                        std::cerr << "client handler failed: " << e.what() << '\n';
+                    } catch (...) {
+                        std::cerr << "client handler failed with an unknown exception\n";
+                    }
+                    ::close(client);
+                    active_clients.fetch_sub(1);
+                });
+                worker.detach();
+            } catch (const std::exception& e) {
                 active_clients.fetch_sub(1);
-            }).detach();
+                respond(client, 503, "Service Unavailable");
+                ::close(client);
+                audit("deny", "", 0, "worker_creation_failed");
+                std::cerr << "cannot start client worker: " << e.what() << '\n';
+            }
         }
         ::close(server);
+        if (accept_failed) {
+            // Detached client handlers reference policy; keep it alive until
+            // every handler has finished before returning from this function.
+            while (active_clients.load() != 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return 1;
+        }
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "shadow-mcp: " << e.what() << '\n';

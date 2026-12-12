@@ -9,7 +9,7 @@ add_library(shadow_policy src/policy.cpp src/address_policy.cpp)
 target_include_directories(shadow_policy PUBLIC include)
 target_compile_options(shadow_policy PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
-add_executable(shadow-mcp-proxy src/main.cpp src/proxy.cpp)
+add_executable(shadow-mcp-proxy src/main.cpp src/proxy.cpp src/tunnel.cpp)
 target_link_libraries(shadow-mcp-proxy PRIVATE shadow_policy pthread)
 target_compile_options(shadow-mcp-proxy PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
@@ -25,9 +25,20 @@ if(BUILD_TESTING)
     target_compile_options(address_policy_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME address_policy_tests COMMAND address_policy_tests)
 
+    add_executable(tunnel_tests tests/tunnel_test.cpp src/tunnel.cpp)
+    target_include_directories(tunnel_tests PRIVATE include)
+    target_link_libraries(tunnel_tests PRIVATE pthread)
+    target_compile_options(tunnel_tests PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME tunnel_tests COMMAND tunnel_tests)
+
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME proxy_smoke
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/proxy_smoke.py $<TARGET_FILE:shadow-mcp-proxy>)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME proxy_fd_pressure
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/proxy_fd_pressure.py $<TARGET_FILE:shadow-mcp-proxy>)
+            set_tests_properties(proxy_fd_pressure PROPERTIES TIMEOUT 30)
+        endif()
     endif()
 endif()

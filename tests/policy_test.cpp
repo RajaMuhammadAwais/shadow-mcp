@@ -28,7 +28,16 @@ int main() {
     expect(!policy.evaluate("host.local", 443).allowed, "local mDNS name denied");
     expect(!policy.evaluate("127.0.0.1", 443).allowed, "IP literals rejected as non-DNS names");
     expect(!policy.evaluate("bad..example.com", 443).allowed, "malformed hostname rejected");
+    expect(!policy.evaluate("127.1", 443).allowed, "short numeric IPv4 form rejected");
+    expect(!policy.evaluate("0177.0.0.1", 443).allowed, "octal IPv4 form rejected");
+    expect(!policy.evaluate("0x7f000001", 443).allowed, "hexadecimal IPv4 form rejected");
+    expect(!policy.evaluate("134744072", 443).allowed, "single-integer IPv4 form rejected");
+    expect(!shadow::is_valid_dns_name("127.1"), "short numeric IPv4 is not a DNS name");
+    expect(!shadow::is_valid_dns_name("0177.0.0.1"), "octal numeric IPv4 is not a DNS name");
+    expect(!shadow::is_valid_dns_name("0x7f000001"), "hex numeric IPv4 is not a DNS name");
+    expect(!shadow::is_valid_dns_name("134744072"), "integer numeric IPv4 is not a DNS name");
     expect(!policy.evaluate("not-listed.example", 443).allowed, "default deny");
+
     bool invalid_rule_threw = false;
     try {
         const shadow::HostPolicy invalid({"*.bad..example"});
@@ -36,5 +45,13 @@ int main() {
         invalid_rule_threw = true;
     }
     expect(invalid_rule_threw, "malformed allowlist rule fails closed");
+
+    bool numeric_rule_threw = false;
+    try {
+        const shadow::HostPolicy invalid({"127.1"});
+    } catch (const std::invalid_argument&) {
+        numeric_rule_threw = true;
+    }
+    expect(numeric_rule_threw, "legacy numeric IPv4 allowlist rule fails closed");
     return 0;
 }
