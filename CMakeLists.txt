@@ -13,6 +13,11 @@ add_executable(shadow-mcp-proxy src/main.cpp src/proxy.cpp src/tunnel.cpp)
 target_link_libraries(shadow-mcp-proxy PRIVATE shadow_policy pthread)
 target_compile_options(shadow-mcp-proxy PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(shadow-mcp-run src/sandbox_main.cpp)
+    target_compile_options(shadow-mcp-run PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(policy_tests tests/policy_test.cpp)
@@ -39,6 +44,13 @@ if(BUILD_TESTING)
             add_test(NAME proxy_fd_pressure
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/proxy_fd_pressure.py $<TARGET_FILE:shadow-mcp-proxy>)
             set_tests_properties(proxy_fd_pressure PROPERTIES TIMEOUT 30)
+
+            add_executable(sandbox_probe tests/sandbox_probe.cpp)
+            target_compile_options(sandbox_probe PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+            add_test(NAME sandbox_smoke
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/sandbox_smoke.py
+                        $<TARGET_FILE:shadow-mcp-run> $<TARGET_FILE:sandbox_probe>)
+            set_tests_properties(sandbox_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
         endif()
     endif()
 endif()
