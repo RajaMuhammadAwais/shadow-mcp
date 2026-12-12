@@ -14,7 +14,13 @@ target_link_libraries(shadow-mcp-proxy PRIVATE shadow_policy pthread)
 target_compile_options(shadow-mcp-proxy PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(shadow_elf_dependencies src/elf_dependencies.cpp)
+    target_include_directories(shadow_elf_dependencies PUBLIC include)
+    target_compile_options(shadow_elf_dependencies PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+
     add_executable(shadow-mcp-run src/sandbox_main.cpp)
+    target_link_libraries(shadow-mcp-run PRIVATE shadow_elf_dependencies)
+    target_include_directories(shadow-mcp-run PRIVATE include)
     target_compile_options(shadow-mcp-run PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 endif()
 
@@ -70,6 +76,13 @@ if(BUILD_TESTING)
     target_link_libraries(tunnel_tests PRIVATE pthread)
     target_compile_options(tunnel_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME tunnel_tests COMMAND tunnel_tests)
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(elf_dependencies_tests tests/elf_dependencies_test.cpp)
+        target_link_libraries(elf_dependencies_tests PRIVATE shadow_elf_dependencies)
+        target_compile_options(elf_dependencies_tests PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+        add_test(NAME elf_dependencies_tests COMMAND elf_dependencies_tests $<TARGET_FILE:shadow-mcp-proxy>)
+    endif()
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)

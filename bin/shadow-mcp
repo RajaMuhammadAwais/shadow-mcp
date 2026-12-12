@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: shadow-mcp wrap --allow-domain HOST [--allow-domain HOST ...]
+                       [--allow-read PATH ...] [--deny-read PATH ...]
+                       [--cgroup-root PATH] -- COMMAND [ARG ...]
+
+The wrapper is fail-closed: it requires shadow-mcp-proxy, shadow-mcp-run,
+and shadow-mcp-sandbox (cgroup v2 + eBPF). It grants the current directory
+read-only by default and statically discovers ELF runtime dependencies.
+EOF
+  exit 2
+}
+
+[[ ${1:-} == wrap ]] || usage
+shift
+allow_domains=()
+allow_reads=("$PWD")
+deny_reads=()
+cgroup_root=/sys/fs/cgroup
+while (($#)); do
+  case "$1" in
+    --allow-domain)
+      (($# >= 2)) || usage
+      domain=$2
+      domain=${domain#http://}; domain=${domain#https://}; domain=${domain%%/*}; domain=${domain%%:*}
+      [[ $domain =~ ^[A-Za-z0-9.-]+$ && $domain != .* && $domain != *..* ]] || { echo "shadow-mcp wrap: invalid domain: $2" >&2; exit 2; }
+      allow_domains+=("${domain,,}"); shift 2 ;;
+    --allow-read) (($# >= 2)) || usage; allow_reads+=("$2"); shift 2 ;;
+    --deny-read) (($# >= 2)) || usage; deny_reads+=("$2"); shift 2 ;;
+    --cgroup-root) (($# >= 2)) || usage; cgroup_root=$2; shift 2 ;;
+    --) shift; break ;;
+    *) echo "shadow-mcp wrap: options must precede --" >&2; usage ;;
+  esac
+done
+((${#allow_domains[@]} > 0 && $# > 0)) || usage
+
+self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+proxy=${SHADOW_MCP_PROXY:-$self_dir/../build/shadow-mcp-proxy}
+runner=${SHADOW_MCP_RUN:-$self_dir/../build/shadow-mcp-run}
+egress=${SHADOW_MCP_EGRESS:-$self_dir/../build/shadow-mcp-sandbox}
+for helper in "$proxy" "$runner" "$egress"; do
+  [[ -x $helper ]] || { echo "shadow-mcp wrap: required helper unavailable: $helper" >&2; exit 126; }
+done
+[[ -d $cgroup_root && -w $cgroup_root ]] || { echo "shadow-mcp wrap: cgroup root is not writable; refusing unprotected launch: $cgroup_root" >&2; exit 126; }
+
+command_path=$1
+if [[ $command_path != */* ]]; then command_path=$(command -v -- "$command_path" || true); fi
+[[ -n $command_path && -f $command_path ]] || { echo "shadow-mcp wrap: command not found: $1" >&2; exit 127; }
+command_path=$(readlink -f -- "$command_path")
+command_args=("$command_path" "${@:2}")
+if IFS= read -r first_line < "$command_path" && [[ $first_line == '#!'* ]]; then
+  read -r interpreter interpreter_arg <<<"${first_line#\#!}"
+  [[ $interpreter == /* ]] || interpreter=$(command -v -- "$interpreter" || true)
+  [[ -n ${interpreter:-} && -x $interpreter ]] || { echo "shadow-mcp wrap: shebang interpreter unavailable" >&2; exit 126; }
+  interpreter=$(readlink -f -- "$interpreter")
+  if [[ -n ${interpreter_arg:-} ]]; then command_args=("$interpreter" "$interpreter_arg" "$command_path" "${@:2}"); else command_args=("$interpreter" "$command_path" "${@:2}"); fi
+  command_path=$interpreter
+fi
+
+policy=$(mktemp)
+proxy_pid=''
+cleanup() { [[ -n $proxy_pid ]] && kill "$proxy_pid" 2>/dev/null || true; rm -f -- "$policy"; }
+trap cleanup EXIT INT TERM
+printf '%s\n' "${allow_domains[@]}" > "$policy"
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+"$proxy" --allowlist "$policy" --port "$port" >&2 &
+proxy_pid=$!
+for _ in $(seq 1 50); do (echo >/dev/tcp/127.0.0.1/$port) 2>/dev/null && break; sleep 0.02; done
+kill -0 "$proxy_pid" 2>/dev/null || { echo "shadow-mcp wrap: proxy failed to start" >&2; exit 125; }
+
+run_args=("$runner" --auto-deps --proxy-url "http://127.0.0.1:$port")
+for path in "${allow_reads[@]}"; do run_args+=(--allow-read "$path"); done
+for path in "${deny_reads[@]}"; do run_args+=(--deny-read "$path"); done
+run_args+=(--allow-exec "$command_path" -- "${command_args[@]}")
+exec "$egress" --cgroup-root "$cgroup_root" --proxy-port "$port" --uid "$(id -u)" -- "${run_args[@]}"

@@ -2,6 +2,10 @@
 
 Shadow-MCP is a Linux-first AI agent security project for local MCP servers and developer tools. It provides a C++ HTTPS `CONNECT` proxy with default-deny hostname allowlists and IANA-informed destination screening, a Linux Landlock/seccomp filesystem and syscall launcher, and an optional cgroup v2/eBPF wrapper for limiting socket `connect()` destinations. These components remain separate and are not a complete host firewall.
 
+![Shadow-MCP threat story](docs/shadow-mcp-threat-story.gif)
+
+The demo shows the intended threat boundary: a local MCP server attempts to read `~/.ssh/id_rsa` and connect to `evil.com`; Landlock denies the file access, the hostname policy denies the egress request, and decision-only JSON audit records are emitted without logging secret contents.
+
 
 ## Security status and boundaries
 
@@ -16,6 +20,31 @@ This is deliberately not a complete network firewall: unconnected UDP `sendto()`
 Landlock's filesystem policy does not conceal filenames in readable directories: directory listing is allowed, while file contents are granted individually. Symlinks and special files receive no read grant. `--deny-read` excludes the selected path and matching inode (including hard-link aliases) from the rules it creates; it must be inside an `--allow-read` root. Paths outside every read root are denied by default. The launcher preserves stdin, stdout, and stderr. Data or access already carried through those streams is outside the path policy; a stream may refer to a pre-opened file or socket. Landlock does not restrict filesystem objects opened before enforcement, and seccomp does not revoke an already-open socket descriptor. Treat standard streams as explicit grants and do not connect them to sensitive files or unauthorized sockets.
 
 This is an early research prototype, not a production security product. The kernel and launcher are trusted. Root, a compromised kernel, or a same-privilege attacker able to alter or debug the launcher are outside the protection boundary. The proxy binds to `127.0.0.1`, requires an explicit hostname allowlist, accepts HTTP/1.x `CONNECT` requests to TCP port 443, rejects IP literals and local names, screens common special-purpose destination ranges after DNS resolution, and writes decision-only JSON Lines to stdout. It does not decrypt TLS or inspect HTTPS request data. DNS resolution still uses synchronous `getaddrinfo()` and is not covered by the TCP connect-attempt timeout.
+
+## Automatically discover runtime dependencies
+
+The launcher can inspect an ELF command without executing it and grant the exact runtime files required by the dynamic loader:
+
+```sh
+./build/shadow-mcp-run --auto-deps \
+  --allow-read /srv/agent-worktree \
+  --deny-read /srv/agent-worktree/.env \
+  --allow-exec /opt/agent/bin/agent \
+  -- /opt/agent/bin/agent --serve
+```
+
+`--auto-deps` reads `PT_INTERP` and recursively follows `DT_NEEDED` metadata using static `readelf` inspection. It resolves only trusted loader locations and adds `/etc/ld.so.cache` when present. Missing, malformed, or unresolved dependencies stop the launch; the inspected executable is never run during discovery. The command still needs explicit project read roots and explicit policy exclusions. This is intentionally not a shortcut that grants `/usr`, `/lib`, `$HOME`, or writable directories.
+
+## One-command MCP wrapper
+
+For the common case, `bin/shadow-mcp` composes the broker, the Landlock/seccomp launcher, and the cgroup v2/eBPF connect guard:
+
+```sh
+bin/shadow-mcp wrap --allow-domain https://github.com \
+  -- npx @modelcontextprotocol/server-github
+```
+
+The wrapper resolves PATH commands and simple shebang scripts, grants the current directory read-only by default, applies `--auto-deps`, and passes only the local proxy variables into the child. It requires a writable cgroup v2 root and the built `shadow-mcp-sandbox` helper; if those prerequisites are absent it refuses to run rather than silently falling back to a proxy-only or filesystem-only launch. Add `--allow-read` for additional project inputs and `--deny-read` for sensitive files.
 
 ## Build and test
 
@@ -101,7 +130,7 @@ The launcher accepts absolute paths. `--allow-read` grants directory listing and
   -- /opt/agent/bin/agent --serve
 ```
 
-Replace the example runtime paths with paths present on the host. Use `readelf -l /opt/agent/bin/agent` to find its ELF interpreter and `readelf -d /opt/agent/bin/agent` to inspect its direct `DT_NEEDED` entries. Do not run `ldd` on an untrusted executable: the [`ldd(1)` manual](https://man7.org/linux/man-pages/man1/ldd.1.html) warns that some implementations may execute it. Resolve and inspect dependencies with static tools, then grant the interpreter with `--allow-exec` and each required library with `--allow-read`. Repeat the inspection for dependencies of those libraries. The dynamic loader may also need exact read grants for loader inputs such as `/etc/ld.so.cache`, as described in [`ld.so(8)`](https://man7.org/linux/man-pages/man8/ld.so.8.html). The launcher does not discover dependencies or grant `/usr`, `/lib`, a shell, or other runtime paths implicitly. Script-based commands also need their interpreter and runtime files granted. Every supplied path must exist and be absolute.
+Replace the example runtime paths with paths present on the host. For a manual audit, use `readelf -l` and `readelf -d`; for the safer automated path, use `--auto-deps`. Do not run `ldd` on an untrusted executable: the [`ldd(1)` manual](https://man7.org/linux/man-pages/man1/ldd.1.html) warns that some implementations may execute it. The launcher does not grant `/usr`, `/lib`, a shell, or other runtime paths implicitly. Script-based commands still need their interpreter and runtime files granted. Every supplied path must exist and be absolute.
 
 A `.env` file inside an allowed project root should be named with `--deny-read`, as in the example. SSH keys outside the allowed roots are denied by default; do not add the home directory or `.ssh` tree as a read root. If an SSH key is inside a granted root, deny that exact path or containing directory. When a sensitive path is excluded, its name may still appear in the listing of an allowed parent directory.
 
@@ -131,7 +160,7 @@ The cgroup parent must be writable by the launcher, and the target identity must
 
 ## Project status
 
-Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, decision-only audit, policy and IPv4/IPv6 unit tests, TCP tunnel regression tests, proxy request/header smoke tests, Linux descriptor-pressure recovery, a Linux Landlock/seccomp launcher with an integration test, and an opt-in cgroup v2/eBPF wrapper that restricts connect-hook destinations. Not implemented: writable sandbox output grants, automatic runtime dependency discovery or proxy integration, comprehensive filtering of unconnected UDP/inherited sockets, a network-namespace egress layer, fanotify monitoring, policy reload, GUI, or background service.
+Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, decision-only audit, policy and IPv4/IPv6 unit tests, TCP tunnel regression tests, proxy request/header smoke tests, Linux descriptor-pressure recovery, a Linux Landlock/seccomp launcher with static recursive ELF auto-dependency discovery, a fail-closed one-command wrapper, and an opt-in cgroup v2/eBPF wrapper that restricts connect-hook destinations. Not implemented: writable sandbox output grants, comprehensive filtering of unconnected UDP/inherited sockets, a network-namespace egress layer, fanotify monitoring, policy reload, GUI, or background service.
 
 The code has not been externally audited. Privileged cgroup attach/traffic enforcement remains unverified on this sandbox because it cannot write the cgroup filesystem and lacks the required BPF capabilities; the CTest integration test is expected to skip without an explicitly delegated cgroup v2 parent.
 
