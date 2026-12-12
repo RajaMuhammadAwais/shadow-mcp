@@ -1,6 +1,6 @@
 # Shadow-MCP / Agent Firewall architecture
 
-A Linux-first layered design is the right starting point. **A local proxy alone is not a firewall**: an agent can ignore `HTTP_PROXY` and open a direct socket. This repository currently contains a C++ HTTPS `CONNECT` broker and a default-deny host policy. Filesystem sandboxing and kernel enforcement against proxy bypass are not implemented yet.
+A Linux-first layered design is the right starting point. **A local proxy alone is not a firewall**: an agent can ignore `HTTP_PROXY` and open a direct socket. This repository contains a C++ HTTPS `CONNECT` broker, a default-deny host policy, and an optional Linux launcher that applies read-only Landlock rules and a limited seccomp filter. Direct-egress enforcement remains unimplemented.
 
 ## Research findings that shape the design
 
@@ -8,6 +8,9 @@ A Linux-first layered design is the right starting point. **A local proxy alone 
 - OWASP's Excessive Agency guidance recommends limiting functionality and permissions, enforcing complete mediation at downstream systems, and requiring user approval for high-impact actions. Logs and rate limits can limit damage, but they do not replace access control. [2]
 - A 2025 MCP security study tested tool and file injection patterns, including agent over-reliance on tool descriptions. The firewall must therefore take authority from explicit user or host grants, not from a tool's own description. [3]
 - Linux Landlock lets an unprivileged process restrict itself. Its rules apply to the current thread and future children, and supported rights depend on the kernel ABI. The launcher must probe capabilities and must not silently skip requested enforcement. [4]
+- Seccomp classic-BPF filters inspect the syscall number, architecture, and argument values. They do not dereference pointer arguments, so a filter cannot use a `connect()` sockaddr pointer for destination policy. Architecture validation is required. [11]
+- `io_uring` can submit socket-creation requests. The launcher therefore denies `io_uring_setup`, `io_uring_enter`, and `io_uring_register` in addition to filtering relevant `socket()` and `socketpair()` requests. [12]
+- Linux defines `SOCK_TYPE_MASK` as `0xf`; the seccomp filter masks socket type flags before comparing against `SOCK_RAW`. [13]
 - BPF LSM programs let privileged users attach mandatory access-control or audit policies to Linux security hooks. This is not a zero-configuration, cross-platform primitive. [5]
 - Linux cgroup socket-address BPF programs provide `connect4` and `connect6` attachment points. These are candidates for blocking direct sockets from the agent's cgroup. [8]
 - fanotify can make file permission decisions, but it has limitations such as missing some mmap-related activity and dropping events when its queue overflows. It should be treated as optional monitoring, not complete file telemetry. [6]
@@ -43,9 +46,11 @@ Agent/MCP child -- broker-only route --> C++ local egress broker
 
 ### Filesystem access
 
-Before each run, the launcher should validate the project roots and output directories. The default grant should be read-only access to the selected project. Write access should be a separate grant for selected output directories. `.env` files, SSH keys, cloud credential paths, and SSH-agent sockets should remain unavailable unless the user explicitly grants them. The launcher should construct a clean environment and close inherited file descriptors because filesystem paths are not the only way a child may receive access to a secret.
+The current `shadow-mcp-run` launcher requires Landlock ABI 3 or newer. It builds read-only rules for individual regular files beneath `--allow-read` roots and permits directory listing. `--deny-read` excludes an existing path and matching inode, including hard-link aliases. It must be under an allowed root. Paths outside all read roots, symlinks, and special files are not granted. Excluded names may remain visible through parent-directory listing. `.env` files inside a granted root should be excluded explicitly; SSH keys outside all allowed roots are denied by default. Do not add an entire home directory as a shortcut to runtime grants.
 
-Apply Landlock before `execve` so the agent and its future children inherit the restrictions. Probe the Landlock ABI at runtime. If the requested policy cannot be applied, enforcement mode should fail instead of silently launching an unrestricted process. Path policy should use kernel path rules and directory file descriptors rather than string-prefix matching to reduce symlink and rename races. [4]
+`--allow-exec` grants read and execute rights to an exact regular file. The command, its executable interpreter, and each required runtime library must be granted explicitly. No writable output roots or automatic dependency discovery are implemented. The launcher constructs an empty environment, closes inherited descriptors numbered 3 and above, and preserves stdin/stdout/stderr. Landlock does not restrict filesystem objects opened before sandboxing, and seccomp does not revoke an already-open socket descriptor. Standard streams can therefore carry access beyond path and socket-creation rules; they remain an explicit trust boundary. [4] [11]
+
+The launcher applies Landlock and seccomp before `execve`. Unsupported required facilities cause it to stop rather than run unsandboxed. It requires ABI 3 to handle truncate and cross-directory link/rename rights. The current ruleset handles filesystem permissions only; the launcher does not use Landlock's network rights. [4]
 
 Evaluate fanotify as an additional audit or permission hook, not as the primary sandbox. The product must expose kernel configuration, filesystem behavior, event queue limits, and mmap blind spots. An event overflow should produce an explicit “monitoring incomplete” state. [6]
 
@@ -53,7 +58,7 @@ Evaluate fanotify as an additional audit or permission hook, not as the primary 
 
 The C++ broker binds to loopback, accepts only `CONNECT`, requires an explicit hostname allowlist, denies ports other than 443 by default, resolves the target as an absolute DNS name (not a search-list-relative name), rejects numeric address spellings and common non-global/special-purpose destination ranges, and avoids logging payloads. It connects to a screened resolved socket address rather than resolving the hostname a second time. Address-candidate connects share a deadline, but the system `getaddrinfo()` call is synchronous and is not bounded by that deadline. HTTPS content remains encrypted inside an ordinary CONNECT tunnel. [7] [9] [10]
 
-**Preventing bypass requires kernel enforcement.** Launch the agent in an isolated cgroup or network namespace. A kernel guard should deny direct outbound sockets and allow connections only to the broker endpoint. Keep hostname policy in the broker; a socket-level rule is not a substitute for hostname authorization. Test IPv4, IPv6, DNS, child processes, inherited sockets, and attempts to escape the cgroup before claiming egress enforcement. Linux provides cgroup `connect4` and `connect6` hooks; BPF LSM and cgroup eBPF also require host support and privileges. Runtime capability checks and a documented fallback belong in the design. [5] [8]
+The current seccomp filter denies `socket()` for `SOCK_RAW`, `AF_PACKET`, and `AF_UNIX`; it also denies `socketpair(AF_UNIX, ...)` and the three io_uring syscalls listed above. It allows ordinary TCP and UDP socket creation and does not block `connect()` or `bind()`. It cannot dereference the sockaddr pointer supplied to `connect()`, so it does not enforce destination-level policy. **Preventing bypass still requires kernel enforcement.** Launch the agent in an isolated cgroup or network namespace. A kernel guard should deny direct outbound sockets and allow connections only to the broker endpoint. Keep hostname policy in the broker; a socket-level rule is not a substitute for hostname authorization. Test IPv4, IPv6, DNS, child processes, inherited sockets, and attempts to escape the cgroup before claiming egress enforcement. Linux provides cgroup `connect4` and `connect6` hooks; BPF LSM and cgroup eBPF also require host support and privileges. Runtime capability checks and a documented fallback belong in the design. [5] [8] [11] [12]
 
 Do not enable TLS interception by default. It changes local certificate trust, can conflict with certificate pinning, and changes the agent's trust assumptions. Implement hostname controls and kernel bypass prevention first. Treat payload inspection as a separate opt-in decision.
 
@@ -72,25 +77,30 @@ Audit records currently contain a timestamp, action, host, port, and reason. The
 - Bidirectional tunnel preserves TCP half-closes and bounds writes to non-reading peers.
 - Completed request headers are capped; decision-only JSON Lines output and a concurrent connection limit are applied.
 - Tests cover hostname/address policy, tunnel shutdown/backpressure, proxy request/header denials, and Linux descriptor-pressure recovery.
+- Linux `shadow-mcp-run` launcher with read-only Landlock policy (ABI 3+), exact executable grants, explicit read roots/exclusions, empty environment, nonstandard-FD closure, and the limited seccomp rules described above.
+- Sandbox integration test covers readable allowed file, `.env` and SSH-key exclusions, hard-link alias denial, symlink/outside-root denial, path-write denial, socket policy, clean environment, and inherited-FD closure.
 
-Not implemented: agent launcher, Landlock rules, cgroup/eBPF egress lock, fanotify monitoring, TLS decryption, policy reload, GUI, or persistent service. Setting proxy environment variables is convenience wiring, not enforcement.
+Not implemented: automatic agent/proxy integration, writable output grants, runtime dependency discovery, cgroup/eBPF or network-namespace egress lock, fanotify monitoring, TLS decryption, policy reload, GUI, or persistent service. Setting proxy environment variables is convenience wiring, not enforcement.
 
 ## Implementation roadmap
 
 1. **Current MVP:** proxy policy, TLS tunnel, audit, and tests.
-2. **Landlock launcher:** explicit read/write roots, runtime ABI detection, clean environment, file-descriptor hygiene, and tests for read/write denial and symlink cases.
+2. **Read-only Landlock/seccomp launcher (implemented):** explicit read/exclusion/executable grants, runtime ABI detection, empty environment, nonstandard-FD closure, socket/io_uring syscall filters, and sandbox integration tests.
 3. **Egress lock:** cgroup or network-namespace setup, direct IPv4/IPv6 egress denial, broker-only routing, and tests for DNS and child processes.
 4. **Audit hardening:** JSONL or journald output, restrictive permissions, rotation, event-loss reporting, and process/policy correlation.
 5. **Release readiness:** kernel compatibility matrix, malformed-request fuzzing, sanitizers, dependency/security review, threat-model review, and external assessment.
 
 ## Acceptance tests before claiming enforcement
 
-- The sandboxed agent can read an allowed project file but cannot read planted `.env` or SSH-key files outside its grants.
-- Symlink, rename, and child-process attempts cannot bypass denied reads or writes.
+- The smoke test verifies an allowed file can be read while planted `.env` and SSH-key paths, hard-link aliases, symlinks, and paths outside all grants are denied.
+- The smoke test verifies path-based file writes and file creation are denied. Standard streams remain inherited and are not covered by path-based isolation.
+- Symlink, rename, and child-process attempts cannot bypass denied reads or writes. This broader adversarial criterion needs additional coverage beyond the current smoke test.
 - Removing proxy environment variables does not let the agent reach the internet through direct IPv4 or IPv6 sockets.
 - The broker denies disallowed hosts and ports, plus loopback, link-local, private, reserved, and metadata-service destinations.
 - Unsupported kernel features produce an explicit error instead of an unrestricted fallback.
 - Audit records decisions without content or secrets and makes event loss visible.
+
+## References
 
 ## References
 
@@ -104,3 +114,6 @@ Not implemented: agent launcher, Landlock rules, cgroup/eBPF egress lock, fanoti
 [8]: https://docs.kernel.org/bpf/libbpf/program_types.html "Linux Kernel BPF Program Types and Cgroup Connect Hooks"
 [9]: https://www.iana.org/assignments/iana-ipv4-special-registry "IANA IPv4 Special-Purpose Address Registry"
 [10]: https://www.iana.org/assignments/iana-ipv6-special-registry "IANA IPv6 Special-Purpose Address Registry"
+[11]: https://man7.org/linux/man-pages/man2/seccomp.2.html "seccomp(2) Linux Manual Page"
+[12]: https://man7.org/linux/man-pages/man3/io_uring_prep_socket.3.html "io_uring_prep_socket(3) Linux Manual Page"
+[13]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/net.h "Linux include/linux/net.h"
