@@ -25,6 +25,8 @@
 #include <linux/seccomp.h>
 #include <sys/socket.h>
 
+#include "shadow/elf_dependencies.hpp"
+
 #ifndef O_PATH
 #error "shadow-mcp-run requires Linux O_PATH support"
 #endif
@@ -73,6 +75,8 @@ struct Config {
     std::vector<fs::path> denied_reads;
     std::vector<fs::path> executables;
     std::vector<std::string> command;
+    bool auto_deps{false};
+    std::string proxy_url;
 };
 
 [[noreturn]] void fail_errno(const std::string& operation) {
@@ -386,12 +390,6 @@ void add_executable_rule(PolicyBuilder& builder, const fs::path& executable) {
 }
 
 void validate_and_prepare_paths(Config& config) {
-    if (config.read_roots.empty()) {
-        throw std::runtime_error("at least one --allow-read path is required");
-    }
-    if (config.executables.empty()) {
-        throw std::runtime_error("at least one exact --allow-exec file is required");
-    }
     if (config.command.empty() || !fs::path(config.command.front()).is_absolute()) {
         throw std::runtime_error("the command after -- must be an absolute executable path");
     }
@@ -406,6 +404,24 @@ void validate_and_prepare_paths(Config& config) {
     }
     const fs::path command_path = canonical_existing(config.command.front(), "command");
     config.command.front() = command_path.string();
+
+    if (config.auto_deps) {
+        const shadow::ElfDependencyClosure closure = shadow::discover_elf_dependencies(command_path);
+        if (!closure.interpreter.empty()) config.executables.push_back(closure.interpreter);
+        for (const fs::path& library : closure.libraries) config.read_roots.push_back(library);
+        const fs::path loader_cache("/etc/ld.so.cache");
+        std::error_code cache_error;
+        if (fs::is_regular_file(loader_cache, cache_error)) config.read_roots.push_back(loader_cache);
+        for (fs::path& path : config.read_roots) path = canonical_existing(path, "--auto-deps");
+        for (fs::path& path : config.executables) path = canonical_existing(path, "--auto-deps");
+    }
+
+    if (config.read_roots.empty()) {
+        throw std::runtime_error("at least one --allow-read path is required");
+    }
+    if (config.executables.empty()) {
+        throw std::runtime_error("at least one exact --allow-exec file is required");
+    }
 
     PolicyBuilder coverage_check;
     std::set<std::string> unique_execs;
@@ -644,7 +660,11 @@ void print_help() {
                  "files beneath each path, excluding explicit --deny-read paths; directory\n"
                  "listing is allowed, symlinks and special files are not granted. Executables\n"
                  "and runtime files must be granted explicitly. The child receives an empty\n"
-                 "environment; descriptors other than stdin/stdout/stderr are closed.\n";
+                 "environment; descriptors other than stdin/stdout/stderr are closed.\n"
+                 "--auto-deps statically inspects PT_INTERP and recursive DT_NEEDED metadata\n"
+                 "with readelf, resolves only trusted system paths, and fails closed when a\n"
+                 "dependency is missing; it never executes the inspected binary.\n"
+                 "--proxy-url passes only HTTP(S)_PROXY and ALL_PROXY for the local broker.\n";
 }
 
 Config parse_args(int argc, char** argv) {
@@ -665,6 +685,13 @@ Config parse_args(int argc, char** argv) {
             config.denied_reads.emplace_back(argv[++i]);
         } else if (argument == "--allow-exec" && i + 1 < argc) {
             config.executables.emplace_back(argv[++i]);
+        } else if (argument == "--auto-deps") {
+            config.auto_deps = true;
+        } else if (argument == "--proxy-url" && i + 1 < argc) {
+            config.proxy_url = argv[++i];
+            if (config.proxy_url.find('\n') != std::string::npos || config.proxy_url.find('\r') != std::string::npos) {
+                throw std::runtime_error("--proxy-url contains a newline");
+            }
         } else if (argument == "--help" || argument == "-h") {
             print_help();
             std::exit(0);
@@ -744,8 +771,18 @@ int check_support() {
         arguments.push_back(const_cast<char*>(item.c_str()));
     }
     arguments.push_back(nullptr);
-    char* const environment[] = {nullptr};
-    ::execve(arguments.front(), arguments.data(), environment);
+    std::vector<std::string> environment_values;
+    if (!config.proxy_url.empty()) {
+        environment_values.push_back("HTTP_PROXY=" + config.proxy_url);
+        environment_values.push_back("HTTPS_PROXY=" + config.proxy_url);
+        environment_values.push_back("ALL_PROXY=" + config.proxy_url);
+        environment_values.push_back("NO_PROXY=127.0.0.1,localhost");
+    }
+    std::vector<char*> environment;
+    environment.reserve(environment_values.size() + 1);
+    for (std::string& value : environment_values) environment.push_back(value.data());
+    environment.push_back(nullptr);
+    ::execve(arguments.front(), arguments.data(), environment.data());
     const char message[] = "shadow-mcp-run: execve failed; check --allow-exec and runtime grants\n";
     write_child_error(message, sizeof(message) - 1);
     _exit(126);
