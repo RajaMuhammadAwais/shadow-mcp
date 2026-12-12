@@ -10,6 +10,18 @@
   - Landlock lets a process, including an unprivileged process, restrict itself and future children. Filesystem and network rights vary by ABI. It is access control, not a complete visibility feed.
 - Linux kernel libbpf program-type documentation: https://docs.kernel.org/bpf/libbpf/program_types.html
   - Lists cgroup socket-address BPF attachment points, including `cgroup/connect4` and `cgroup/connect6`, for IPv4 and IPv6 connect hooks.
+- Linux kernel cgroup v2 documentation: https://docs.kernel.org/admin-guide/cgroup-v2.html
+  - `cgroup.procs` migrates processes subject to write access at the destination and the common ancestor of source and destination; `cgroup.kill` kills the cgroup and descendants and handles concurrent forks/migrations. The launcher checks the target identity's access to every visible cgroup ancestor's `cgroup.procs` and requires `cgroup.kill` for supervised cleanup.
+- Linux `proc_pid_mountinfo(5)`: https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html
+  - The launcher verifies the most-specific cgroup2 mount covering `--cgroup-root` exposes `/` as its mount root before walking ancestors; a subtree-only/bind-mounted view is rejected so the migration check does not silently stop before the visible hierarchy root. This local mountinfo observation is a defensive implementation precondition, not a claim about hidden host mounts.
+- Linux kernel BPF UAPI: https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/bpf.h
+  - `BPF_PROG_TYPE_CGROUP_SOCK_ADDR` programs are attached to a cgroup v2 fd with connect attach types; the `bpf_sock_addr` destination fields are the hook input. The kernel selftest `connect_force_port4.c` compares `ctx->user_port` with `bpf_htons(port)` and `ctx->user_ip4` with `bpf_htonl(address)`, which is the byte-order convention used in the filter.
+- Linux kernel BPF UAPI cgroup attach flags: https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/bpf.h
+  - `BPF_F_ALLOW_MULTI` executes child programs before parent programs, runs eligible programs regardless of earlier return values, and allows parent programs to override prior decisions. Attach flag `NONE` disallows additional BPF programs in the attached cgroup's subtree. The wrapper therefore uses `NONE` and rejects an effective chain containing anything beyond its own policy.
+- Linux kernel BPF syscall documentation: https://docs.kernel.org/userspace-api/ebpf/syscall.html
+  - `BPF_PROG_QUERY` with `BPF_F_QUERY_EFFECTIVE` reports the BPF programs currently effective at a cgroup, including inherited programs from ancestors. The wrapper requires this query to succeed and to return exactly its own program for each connect hook; unsupported queries fail closed.
+- Linux kernel BPF cgroup connect selftest: https://raw.githubusercontent.com/torvalds/linux/master/tools/testing/selftests/bpf/progs/connect_force_port4.c
+  - Uses `SEC("cgroup/connect4")`, network-byte-order address/port comparisons, and returns 1 for an allowed connect. This is a kernel selftest example, not a guarantee that every distribution enables BPF or grants attachment privileges.
 - fanotify(7): https://man7.org/linux/man-pages/man7/fanotify.7.html
   - Provides notification and permission decisions, with kernel/filesystem constraints. The manual notes mmap-related blind spots and event queue overflow behavior.
 - IANA IPv4 Special-Purpose Address Space registry, last updated 2026-12-08: https://www.iana.org/assignments/iana-ipv4-special-registry
@@ -41,7 +53,7 @@
 - Linux `include/linux/net.h`: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/net.h
   - The kernel defines `SOCK_TYPE_MASK` as `0xf`, separating base socket type values from flags such as `SOCK_CLOEXEC` and `SOCK_NONBLOCK`. The seccomp filter masks the type before testing `SOCK_RAW`.
 - Implemented seccomp scope: deny `socket()` for `SOCK_RAW`, `AF_PACKET`, and `AF_UNIX`; deny `socketpair(AF_UNIX, ...)`; deny the listed io_uring syscalls. Ordinary TCP/UDP socket creation and `connect()` remain allowed. The launcher does not enable Landlock's TCP-connect rights and does not enforce destination-level egress policy.
-- Validation on the current AArch64 Linux sandbox (kernel 6.18.38+, Landlock ABI 7): `shadow-mcp-run --check` reports Landlock and seccomp support. The full CMake build and six CTest cases pass, including the sandbox integration test. This is local test evidence, not an external security audit.
+- Prior validation on the current AArch64 Linux sandbox (kernel 6.18.38+, Landlock ABI 7): `shadow-mcp-run --check` reports Landlock and seccomp support; the default build and sandbox integration test passed. Cgroup BPF integration cannot run in this sandbox because the cgroup filesystem is not writable and the process lacks the required capabilities. This is local test evidence, not an external security audit.
 
 - `ld.so(8)` manual page: https://man7.org/linux/man-pages/man8/ld.so.8.html
   - The dynamic loader can consult `/etc/ld.so.cache` when resolving shared objects. The sandbox must grant any loader inputs required by the target runtime explicitly.

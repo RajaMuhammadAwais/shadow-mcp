@@ -2,9 +2,9 @@
 
 ## Decision
 
-Build a Linux-first, local agent sandbox with two distinct enforcement planes. A launcher applies kernel filesystem restrictions and a limited seccomp syscall filter to the untrusted agent process tree. A separate network broker evaluates outbound destinations. A further kernel policy must prevent the agent from bypassing that broker. This repository contains the broker and an optional read-only Landlock/seccomp launcher, but it is not yet a complete host firewall.
+Build a Linux-first, local agent sandbox with distinct enforcement planes. A launcher applies kernel filesystem restrictions and a limited seccomp syscall filter; a separate network broker evaluates hostnames and outbound destinations; an optional cgroup v2/eBPF wrapper restricts `connect()` attempts to the broker endpoint. These components are not yet a complete host firewall.
 
-A localhost HTTP proxy by itself is not a security boundary. An agent process can ignore `HTTP_PROXY` and create sockets directly. The proxy cannot report or stop direct socket attempts. The launcher and proxy are separate commands and do not automatically integrate. The next enforcement stage must place agents in an isolated cgroup/network namespace or attach a cgroup eBPF connect policy so only the local broker is reachable. Do not claim egress enforcement until bypass tests pass.
+A localhost HTTP proxy by itself is not a security boundary. An agent process can ignore `HTTP_PROXY` and create sockets directly. The proxy cannot report or stop direct socket attempts. The cgroup wrapper and proxy are separate commands and do not automatically integrate, but the wrapper limits IPv4/IPv6 `connect()` destinations to the configured IPv4 loopback TCP proxy endpoint. Do not claim comprehensive network isolation: unconnected UDP `sendto()` and inherited/pre-connected sockets remain outside these hooks.
 
 ## Threat model
 
@@ -47,11 +47,13 @@ Use fanotify only as an optional event/permission monitor for cases that need fi
 
 ### Network boundary
 
-The current seccomp filter denies `socket()` requests for `SOCK_RAW`, `AF_PACKET`, and `AF_UNIX`. It also denies `socketpair(AF_UNIX, ...)` and the `io_uring_setup`, `io_uring_enter`, and `io_uring_register` syscalls. Ordinary TCP and UDP socket creation remains allowed. The filter does not block `connect()` or `bind()`. Seccomp filters receive syscall argument values; they cannot dereference the pointer to a `connect()` destination address. This filter therefore cannot implement destination-level network policy. The launcher also does not currently use Landlock's TCP-connect rights.
+The current seccomp filter denies `socket()` requests for `SOCK_RAW`, `AF_PACKET`, and `AF_UNIX`. It also denies `socketpair(AF_UNIX, ...)` and the `io_uring_setup`, `io_uring_enter`, and `io_uring_register` syscalls. Ordinary TCP and UDP socket creation remains allowed. The filter does not block `connect()` or `bind()`. Seccomp filters receive syscall argument values; they cannot dereference the pointer to a `connect()` destination address. The separate optional cgroup wrapper attaches `connect4`/`connect6` programs before exec: only TCP to `127.0.0.1:<proxy-port>` is allowed; all other IPv4 and every IPv6 `connect()` attempt are denied. The wrapper requires cgroup v2, BPF attach/query support, `cgroup.kill`, and a writable cgroup parent.
 
 The egress broker binds to loopback and accepts CONNECT for TCP port 443. The current prototype requires an explicit hostname allowlist, rejects strict and legacy numeric IP spellings and local names, resolves the hostname as an absolute DNS name, screens common non-global and special-purpose destination ranges, connects to the vetted resolved sockaddr, and relays bytes without decrypting TLS. The address filter uses a conservative subset of IANA registry semantics; it is not a complete routability oracle. DNS uses synchronous `getaddrinfo()` and can exceed the TCP connect-attempt deadline.
 
-Production must add a kernel guard around the agent cgroup so direct sockets are denied and only the broker endpoint can be reached. Linux cgroup socket-address BPF programs provide `connect4` and `connect6` hooks for per-destination address/port decisions; the proxy remains the layer that understands hostnames. A design must handle DNS inside the broker, IPv4 and IPv6, process descendants, inherited sockets, IPv6 escape paths, and the agent's ability to move out of the cgroup. Do not rely on proxy environment variables alone.
+The cgroup wrapper attaches with BPF flags `NONE` to disallow new descendant programs and queries the effective BPF chain for each hook; it fails closed unless its own program is the sole effective program. This matters because `ALLOW_MULTI` chains execute child programs before parent programs and permit parent verdicts to override earlier decisions. The wrapper requires a cgroup v2 mount exposing its visible hierarchy root and checks that the target identity cannot write `cgroup.procs` in any visible ancestor; cgroup v2 migration requires destination and common-ancestor write permissions. The implementation drops a root-launched child to a specified non-root account and supervises descendants with `cgroup.kill`. The proxy remains the layer that understands hostnames; proxy environment variables are convenience only. Host administrators are trusted and can change ancestor policy after the check.
+
+Connect hooks do not mediate unconnected UDP `sendto()` or traffic through pre-connected/inherited standard descriptors. These limits need a network namespace or separately managed host firewall when comprehensive egress restriction is required. Privileged kernel attach/traffic testing requires a configured delegated cgroup and BPF privileges; ordinary CI cannot claim it has exercised those kernel paths.
 
 Do not install a TLS interception certificate by default. A normal CONNECT proxy sees the requested host/port and forwards an opaque encrypted stream. TLS interception changes the trust model, can break certificate pinning, and requires a separate explicit product decision.
 
@@ -76,7 +78,7 @@ The shell example is convenience wiring, not a bypass-resistant enforcement mode
 
 1. **MVP in this repository:** host policy, HTTPS CONNECT relay, SSRF-aware destination filtering, decision-only audit, and unit tests.
 2. **Read-only sandbox baseline (implemented):** Landlock ABI probing, explicit read/exclusion/executable grants, empty environment, inherited-FD hygiene, seccomp socket and io_uring filters, and integration tests for denied reads and path writes.
-3. **Non-bypassable egress:** cgroup placement and eBPF connect restriction or isolated network namespace with broker-only route; tests for direct IPv4/IPv6 sockets, DNS, child processes, and daemonization.
+3. **Connect-hook egress restriction (implemented, opt-in):** cgroup v2 placement and eBPF connect restriction to the broker endpoint, with effective-chain and migration checks. Full egress isolation still requires handling unconnected UDP and inherited sockets, potentially using a network namespace.
 4. **Audit hardening:** journald/JSONL sink, rotation, bounded queues, event loss alarms, process identity, and policy decision correlation.
 5. **Compatibility and release:** kernel capability matrix, secure upgrades, signed policies/binaries, fuzzing, sanitizers, threat-model review, and external security assessment.
 
@@ -85,7 +87,7 @@ The shell example is convenience wiring, not a bypass-resistant enforcement mode
 - The sandbox smoke test verifies that an allowed regular file is readable, while explicit `.env` and SSH-key paths, a hard-link alias, a symlink, and a file outside every read root are denied.
 - The sandbox smoke test verifies denial of path-based file writes and file creation. Writable output roots are not implemented.
 - Standard streams remain inherited and can carry data or access to pre-opened objects. They are not covered by the path policy.
-- A process cannot reach any destination directly over IPv4 or IPv6 when the proxy is not used. This criterion is not met by the current seccomp filter.
+- With the cgroup wrapper active, the privileged smoke test verifies that the configured proxy endpoint is allowed and representative other IPv4 and IPv6 `connect()` attempts are denied. It does not exercise unconnected UDP or inherited sockets and requires host privileges/delegation.
 - The proxy denies disallowed hostnames and ports and screens tested loopback, link-local, private, documentation, benchmarking, and reserved destination ranges.
 - Unsupported kernel features produce an explicit error instead of an unrestricted fallback.
 - Audit logs identify allow/deny decisions without capturing content or credentials, and report any event loss.

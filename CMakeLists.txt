@@ -18,6 +18,41 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_options(shadow-mcp-run PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 endif()
 
+option(SHADOW_ENABLE_CGROUP_EGRESS "Build the Linux cgroup v2 + eBPF egress wrapper" OFF)
+if(SHADOW_ENABLE_CGROUP_EGRESS)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "The cgroup egress wrapper is Linux-only")
+    endif()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBBPF REQUIRED IMPORTED_TARGET libbpf)
+    find_program(CLANG_EXECUTABLE NAMES clang clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 clang-15)
+    if(NOT CLANG_EXECUTABLE)
+        message(FATAL_ERROR "SHADOW_ENABLE_CGROUP_EGRESS requires clang with BPF target support")
+    endif()
+
+    set(SHADOW_BPF_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/shadow-mcp-egress.bpf.o")
+    set(SHADOW_BPF_INCLUDE_ARGS -I/usr/include)
+    if(CMAKE_LIBRARY_ARCHITECTURE)
+        list(APPEND SHADOW_BPF_INCLUDE_ARGS "-I/usr/include/${CMAKE_LIBRARY_ARCHITECTURE}")
+    endif()
+    add_custom_command(
+        OUTPUT "${SHADOW_BPF_OBJECT}"
+        COMMAND "${CLANG_EXECUTABLE}" -O2 -g -target bpf ${SHADOW_BPF_INCLUDE_ARGS}
+                -c "${CMAKE_CURRENT_SOURCE_DIR}/bpf/egress_guard.bpf.c"
+                -o "${SHADOW_BPF_OBJECT}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bpf/egress_guard.bpf.c"
+        VERBATIM
+        COMMENT "Compiling cgroup connect eBPF policy")
+    add_custom_target(shadow-bpf-object DEPENDS "${SHADOW_BPF_OBJECT}")
+
+    add_executable(shadow-mcp-sandbox src/egress_main.cpp)
+    add_dependencies(shadow-mcp-sandbox shadow-bpf-object)
+    target_link_libraries(shadow-mcp-sandbox PRIVATE PkgConfig::LIBBPF pthread)
+    target_compile_options(shadow-mcp-sandbox PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    target_compile_definitions(shadow-mcp-sandbox PRIVATE
+        SHADOW_DEFAULT_BPF_OBJECT="${SHADOW_BPF_OBJECT}")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(policy_tests tests/policy_test.cpp)
@@ -51,6 +86,12 @@ if(BUILD_TESTING)
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/sandbox_smoke.py
                         $<TARGET_FILE:shadow-mcp-run> $<TARGET_FILE:sandbox_probe>)
             set_tests_properties(sandbox_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+            if(SHADOW_ENABLE_CGROUP_EGRESS)
+                add_test(NAME cgroup_egress_smoke
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/cgroup_egress_smoke.py
+                            $<TARGET_FILE:shadow-mcp-sandbox>)
+                set_tests_properties(cgroup_egress_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+            endif()
         endif()
     endif()
 endif()
