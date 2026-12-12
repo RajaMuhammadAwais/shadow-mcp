@@ -52,7 +52,15 @@ if [[ $command_path != */* ]]; then command_path=$(command -v -- "$command_path"
 command_path=$(readlink -f -- "$command_path")
 command_args=("$command_path" "${@:2}")
 if IFS= read -r first_line < "$command_path" && [[ $first_line == '#!'* ]]; then
-  read -r interpreter interpreter_arg <<<"${first_line#\#!}"
+  shebang_args=()
+  read -r -a shebang_args <<<"${first_line#\#!}"
+  interpreter=${shebang_args[0]:-}
+  interpreter_arg=${shebang_args[1]:-}
+  if [[ $interpreter == /usr/bin/env || $interpreter == /bin/env ]]; then
+    [[ -n ${interpreter_arg:-} ]] || { echo "shadow-mcp wrap: env shebang has no interpreter" >&2; exit 126; }
+    interpreter=$(command -v -- "$interpreter_arg" || true)
+    interpreter_arg=''
+  fi
   [[ $interpreter == /* ]] || interpreter=$(command -v -- "$interpreter" || true)
   [[ -n ${interpreter:-} && -x $interpreter ]] || { echo "shadow-mcp wrap: shebang interpreter unavailable" >&2; exit 126; }
   interpreter=$(readlink -f -- "$interpreter")

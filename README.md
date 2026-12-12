@@ -46,6 +46,34 @@ bin/shadow-mcp wrap --allow-domain https://github.com \
 
 The wrapper resolves PATH commands and simple shebang scripts, grants the current directory read-only by default, applies `--auto-deps`, and passes only the local proxy variables into the child. It requires a writable cgroup v2 root and the built `shadow-mcp-sandbox` helper; if those prerequisites are absent it refuses to run rather than silently falling back to a proxy-only or filesystem-only launch. Add `--allow-read` for additional project inputs and `--deny-read` for sensitive files.
 
+## Use with Claude Desktop / Claude Code / Cursor
+
+Replace `/opt/shadow-mcp` with the absolute checkout path and `/srv/project` with the project directory the MCP server needs to read. These snippets intentionally keep the GitHub domain narrow; add only domains required by the server. The JSON is ready for Claude Desktop's `claude_desktop_config.json`, Claude Code's project `.mcp.json`, or Cursor's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "github-secure": {
+      "command": "/opt/shadow-mcp/bin/shadow-mcp",
+      "args": [
+        "wrap",
+        "--allow-domain",
+        "https://github.com",
+        "--allow-read",
+        "/srv/project",
+        "--deny-read",
+        "/srv/project/.env",
+        "--",
+        "npx",
+        "@modelcontextprotocol/server-github"
+      ]
+    }
+  }
+}
+```
+
+Cursor and Claude Code use the same `mcpServers` shape. If the server needs another endpoint, add another `--allow-domain` and its value before the `--` separator. The wrapper resolves `npx` and `/usr/bin/env node` shebangs to absolute interpreters before entering the empty-environment sandbox. The `shadow-mcp-sandbox` eBPF helper must be built, and the host must provide a writable delegated cgroup v2 root; otherwise the wrapper refuses to launch.
+
 ## Build and test
 
 On Ubuntu or Debian, install CMake, a C++ compiler, and Python 3:
