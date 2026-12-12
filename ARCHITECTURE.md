@@ -1,6 +1,6 @@
 # Shadow-MCP / Agent Firewall architecture
 
-A Linux-first layered design is the right starting point. **A local proxy alone is not a firewall**: an agent can ignore `HTTP_PROXY` and open a direct socket. This repository contains a C++ HTTPS `CONNECT` broker, a default-deny host policy, and an optional Linux launcher that applies read-only Landlock rules and a limited seccomp filter. Direct-egress enforcement remains unimplemented.
+A Linux-first layered design is the right starting point. **A local proxy alone is not a firewall**: an agent can ignore `HTTP_PROXY` and open a direct socket. This repository contains a C++ HTTPS `CONNECT` broker, a default-deny host policy, an optional Linux Landlock/seccomp launcher, and an opt-in cgroup v2/eBPF wrapper for `connect()`-based egress restriction. The cgroup wrapper is not a complete firewall and has explicit kernel/host assumptions.
 
 ## Research findings that shape the design
 
@@ -58,7 +58,11 @@ Evaluate fanotify as an additional audit or permission hook, not as the primary 
 
 The C++ broker binds to loopback, accepts only `CONNECT`, requires an explicit hostname allowlist, denies ports other than 443 by default, resolves the target as an absolute DNS name (not a search-list-relative name), rejects numeric address spellings and common non-global/special-purpose destination ranges, and avoids logging payloads. It connects to a screened resolved socket address rather than resolving the hostname a second time. Address-candidate connects share a deadline, but the system `getaddrinfo()` call is synchronous and is not bounded by that deadline. HTTPS content remains encrypted inside an ordinary CONNECT tunnel. [7] [9] [10]
 
-The current seccomp filter denies `socket()` for `SOCK_RAW`, `AF_PACKET`, and `AF_UNIX`; it also denies `socketpair(AF_UNIX, ...)` and the three io_uring syscalls listed above. It allows ordinary TCP and UDP socket creation and does not block `connect()` or `bind()`. It cannot dereference the sockaddr pointer supplied to `connect()`, so it does not enforce destination-level policy. **Preventing bypass still requires kernel enforcement.** Launch the agent in an isolated cgroup or network namespace. A kernel guard should deny direct outbound sockets and allow connections only to the broker endpoint. Keep hostname policy in the broker; a socket-level rule is not a substitute for hostname authorization. Test IPv4, IPv6, DNS, child processes, inherited sockets, and attempts to escape the cgroup before claiming egress enforcement. Linux provides cgroup `connect4` and `connect6` hooks; BPF LSM and cgroup eBPF also require host support and privileges. Runtime capability checks and a documented fallback belong in the design. [5] [8] [11] [12]
+The seccomp filter denies `socket()` for `SOCK_RAW`, `AF_PACKET`, and `AF_UNIX`; it also denies `socketpair(AF_UNIX, ...)` and the three io_uring syscalls listed above. By itself it allows ordinary TCP and UDP socket creation and does not block `connect()` or `bind()`; seccomp cannot dereference the sockaddr pointer supplied to `connect()`. The optional `shadow-mcp-sandbox` wrapper attaches cgroup `connect4` and `connect6` programs before releasing the child. The IPv4 program permits only TCP to `127.0.0.1:<configured-port>`; other IPv4 destinations and all IPv6 `connect()` attempts are denied. The proxy remains responsible for hostname authorization. [8]
+
+The wrapper attaches with cgroup BPF flags `NONE`, which disallows further programs in its subtree, then queries the effective program chain for each hook and proceeds only if the sole effective program is its own. This avoids `ALLOW_MULTI` parent-after-child policy composition overriding the filter's verdict; an effective ancestor program or a kernel that cannot perform the effective query causes a fail-closed refusal. The launcher requires a cgroup v2 mount exposing its visible hierarchy root, then checks whether the target identity can write `cgroup.procs` in any visible cgroup ancestor, because cgroup v2 migration requires write access to both the destination and the common ancestor of source/destination. [14] [15] [16]
+
+These hooks mediate `connect()` attempts, not every network path. Unconnected UDP `sendto()` is outside their scope, and inherited/pre-connected sockets—including standard streams—can carry traffic without a new connect hook. The wrapper requires cgroup v2, writable delegation, `cgroup.kill`, BPF privileges, and a trusted host administrator. Root or another privileged host operator can change ancestor policies after the check. Where these bypasses or host-trust assumptions are unacceptable, use a network namespace or an independently managed host firewall. The privileged smoke test is the only test of real kernel attach/traffic behavior; it requires an appropriately configured cgroup and has not run on hosts without those privileges.
 
 Do not enable TLS interception by default. It changes local certificate trust, can conflict with certificate pinning, and changes the agent's trust assumptions. Implement hostname controls and kernel bypass prevention first. Treat payload inspection as a separate opt-in decision.
 
@@ -79,14 +83,16 @@ Audit records currently contain a timestamp, action, host, port, and reason. The
 - Tests cover hostname/address policy, tunnel shutdown/backpressure, proxy request/header denials, and Linux descriptor-pressure recovery.
 - Linux `shadow-mcp-run` launcher with read-only Landlock policy (ABI 3+), exact executable grants, explicit read roots/exclusions, empty environment, nonstandard-FD closure, and the limited seccomp rules described above.
 - Sandbox integration test covers readable allowed file, `.env` and SSH-key exclusions, hard-link alias denial, symlink/outside-root denial, path-write denial, socket policy, clean environment, and inherited-FD closure.
+- Optional `shadow-mcp-sandbox` cgroup v2/eBPF wrapper restricts IPv4/IPv6 `connect()` to the configured IPv4 loopback TCP proxy endpoint, verifies the effective BPF chain, checks every cgroup ancestor for target-identity migration access, drops root to a specified non-root account, and supervises descendants with `cgroup.kill`.
+- A privileged cgroup smoke test checks the allowed proxy endpoint, denied off-endpoint IPv4 and IPv6 connects, and absence of inherited environment secrets. It is skipped unless host cgroup/BPF prerequisites are explicitly supplied.
 
-Not implemented: automatic agent/proxy integration, writable output grants, runtime dependency discovery, cgroup/eBPF or network-namespace egress lock, fanotify monitoring, TLS decryption, policy reload, GUI, or persistent service. Setting proxy environment variables is convenience wiring, not enforcement.
+Not implemented: automatic agent/proxy integration, writable output grants, runtime dependency discovery, coverage for unconnected UDP `sendto()` or pre-connected/inherited sockets, a network-namespace fallback, fanotify monitoring, TLS decryption, policy reload, GUI, or persistent service. Setting proxy environment variables is convenience wiring, not enforcement.
 
 ## Implementation roadmap
 
 1. **Current MVP:** proxy policy, TLS tunnel, audit, and tests.
 2. **Read-only Landlock/seccomp launcher (implemented):** explicit read/exclusion/executable grants, runtime ABI detection, empty environment, nonstandard-FD closure, socket/io_uring syscall filters, and sandbox integration tests.
-3. **Egress lock:** cgroup or network-namespace setup, direct IPv4/IPv6 egress denial, broker-only routing, and tests for DNS and child processes.
+3. **Connect-hook egress guard (implemented, opt-in):** cgroup v2 placement and eBPF restriction of `connect()` to the broker endpoint, with effective-chain and migration checks. A complete network boundary still needs evaluation of unconnected UDP, inherited sockets, and a possible network-namespace route.
 4. **Audit hardening:** JSONL or journald output, restrictive permissions, rotation, event-loss reporting, and process/policy correlation.
 5. **Release readiness:** kernel compatibility matrix, malformed-request fuzzing, sanitizers, dependency/security review, threat-model review, and external assessment.
 
@@ -95,12 +101,10 @@ Not implemented: automatic agent/proxy integration, writable output grants, runt
 - The smoke test verifies an allowed file can be read while planted `.env` and SSH-key paths, hard-link aliases, symlinks, and paths outside all grants are denied.
 - The smoke test verifies path-based file writes and file creation are denied. Standard streams remain inherited and are not covered by path-based isolation.
 - Symlink, rename, and child-process attempts cannot bypass denied reads or writes. This broader adversarial criterion needs additional coverage beyond the current smoke test.
-- Removing proxy environment variables does not let the agent reach the internet through direct IPv4 or IPv6 sockets.
+- With the cgroup wrapper active, the privileged smoke test permits only TCP to the configured proxy IPv4 endpoint and denies tested off-endpoint IPv4 and IPv6 `connect()` calls; it does not test unconnected UDP `sendto()` or inherited connected sockets.
 - The broker denies disallowed hosts and ports, plus loopback, link-local, private, reserved, and metadata-service destinations.
 - Unsupported kernel features produce an explicit error instead of an unrestricted fallback.
 - Audit records decisions without content or secrets and makes event loss visible.
-
-## References
 
 ## References
 
@@ -117,3 +121,6 @@ Not implemented: automatic agent/proxy integration, writable output grants, runt
 [11]: https://man7.org/linux/man-pages/man2/seccomp.2.html "seccomp(2) Linux Manual Page"
 [12]: https://man7.org/linux/man-pages/man3/io_uring_prep_socket.3.html "io_uring_prep_socket(3) Linux Manual Page"
 [13]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/net.h "Linux include/linux/net.h"
+[14]: https://docs.kernel.org/admin-guide/cgroup-v2.html "Linux Kernel cgroup v2 documentation"
+[15]: https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/bpf.h "Linux BPF UAPI attach flags and effective-query semantics"
+[16]: https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html "proc_pid_mountinfo(5) Linux manual page"

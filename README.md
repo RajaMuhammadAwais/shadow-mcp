@@ -1,16 +1,18 @@
 # Shadow-MCP: AI Agent Firewall for MCP Servers
 
-Shadow-MCP is a Linux-first AI agent security project for local MCP servers and developer tools. It provides a C++ HTTPS `CONNECT` proxy with default-deny hostname allowlists and IANA-informed destination screening. It now also includes an optional Linux launcher that applies read-only Landlock filesystem rules and a seccomp filter to one command and its descendants. These pieces are not yet joined into a complete, bypass-resistant host firewall.
+Shadow-MCP is a Linux-first AI agent security project for local MCP servers and developer tools. It provides a C++ HTTPS `CONNECT` proxy with default-deny hostname allowlists and IANA-informed destination screening, a Linux Landlock/seccomp filesystem and syscall launcher, and an optional cgroup v2/eBPF wrapper for limiting socket `connect()` destinations. These components remain separate and are not a complete host firewall.
 
 **Search terms:** MCP security, Model Context Protocol security, AI agent firewall, local MCP server sandbox, Linux security, C++ HTTPS proxy, SSRF protection, eBPF, Landlock.
 
 ## Security status and boundaries
 
-The Linux launcher restricts filesystem paths to explicitly granted regular files and directories, denies filesystem-path writes, closes inherited descriptors numbered 3 and above, and starts the command with an empty environment. It requires Landlock ABI 3 or newer and seccomp support; when either required facility cannot be applied, it exits rather than launching the command without the requested controls.
+The `shadow-mcp-run` launcher restricts filesystem paths to explicitly granted regular files and directories, denies filesystem-path writes, closes inherited descriptors numbered 3 and above, and starts the command with an empty environment. It requires Landlock ABI 3 or newer and seccomp support; when either required facility cannot be applied, it exits rather than launching the command without the requested controls.
 
-The seccomp filter denies `socket()` requests for raw sockets, `AF_PACKET`, and `AF_UNIX`; it also denies `socketpair(AF_UNIX, ...)` and the `io_uring_setup`, `io_uring_enter`, and `io_uring_register` syscalls. It permits ordinary TCP and UDP socket creation. It does not inspect or restrict `connect()` destinations. Seccomp receives syscall argument values, not the memory addressed by pointer arguments, so this filter is not destination-level network enforcement. Direct network egress remains possible.
+The seccomp filter denies `socket()` requests for raw sockets, `AF_PACKET`, and `AF_UNIX`; it also denies `socketpair(AF_UNIX, ...)` and the `io_uring_setup`, `io_uring_enter`, and `io_uring_register` syscalls. It permits ordinary TCP and UDP socket creation. It does not inspect or restrict `connect()` destinations. Seccomp receives syscall argument values, not the memory addressed by pointer arguments, so this filter is not destination-level network enforcement. Direct network egress remains possible unless the separate cgroup eBPF wrapper is also used.
 
-The proxy only mediates traffic from clients configured to use it. An agent can ignore `HTTP_PROXY` or `HTTPS_PROXY` and open direct sockets. The launcher and proxy are separate commands; the launcher does not automatically configure or force the proxy. Host-level egress enforcement still needs a separate network-namespace or cgroup/eBPF policy.
+The proxy only mediates traffic from clients configured to use it. The optional `shadow-mcp-sandbox` wrapper attaches cgroup v2 `connect4` and `connect6` programs before releasing the command to execute. It permits only TCP connections to `127.0.0.1:<configured-port>`; other IPv4 and all IPv6 `connect()` attempts are denied. The proxy remains responsible for hostname policy. The wrapper uses exclusive cgroup attachment flags, checks the effective BPF chain, and refuses launch unless its own program is the sole effective filter for both hooks. It also checks whether the target identity can write `cgroup.procs` at any cgroup ancestor, since that could permit migration out of the protected subtree.
+
+This is deliberately not a complete network firewall: unconnected UDP `sendto()` is not covered by connect hooks, and traffic through inherited or pre-connected standard descriptors is outside the filter. The wrapper preserves stdin/stdout/stderr. It passes only explicit proxy variables to the command, not the launcher's inherited environment. The proxy and launchers are separate; proxy environment settings are convenience, not enforcement. The optional wrapper requires cgroup v2, writable delegation, `cgroup.kill`, kernel BPF support, and the host privileges needed to load/attach programs. Unsupported or unqueryable effective BPF chains fail closed. A privileged host administrator can still change ancestor policies and is trusted.
 
 Landlock's filesystem policy does not conceal filenames in readable directories: directory listing is allowed, while file contents are granted individually. Symlinks and special files receive no read grant. `--deny-read` excludes the selected path and matching inode (including hard-link aliases) from the rules it creates; it must be inside an `--allow-read` root. Paths outside every read root are denied by default. The launcher preserves stdin, stdout, and stderr. Data or access already carried through those streams is outside the path policy; a stream may refer to a pre-opened file or socket. Landlock does not restrict filesystem objects opened before enforcement, and seccomp does not revoke an already-open socket descriptor. Treat standard streams as explicit grants and do not connect them to sensitive files or unauthorized sockets.
 
@@ -33,7 +35,15 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-CTest runs the policy, address-policy, and tunnel tests. When Python 3 is available, it also runs the proxy smoke test and, on Linux, the file-descriptor-pressure and sandbox smoke tests. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation.
+CTest runs the policy, address-policy, and tunnel tests. When Python 3 is available, it also runs the proxy smoke test and, on Linux, the file-descriptor-pressure and sandbox smoke tests. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. The privileged eBPF smoke test is added only when the optional build is enabled; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
+
+The default build does not depend on libbpf or clang. To enable the optional cgroup egress wrapper, install the additional development tools and rebuild:
+
+```sh
+sudo apt-get install -y clang libbpf-dev pkg-config
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHADOW_ENABLE_CGROUP_EGRESS=ON
+cmake --build build --parallel
+```
 
 Or build the proxy and its unit tests directly with GCC or Clang:
 
@@ -98,7 +108,21 @@ A `.env` file inside an allowed project root should be named with `--deny-read`,
 
 The environment passed to the command is empty, so variables such as `PATH`, `HOME`, `HTTP_PROXY`, and `HTTPS_PROXY` are absent. Nonstandard inherited file descriptors are closed. Standard input, output, and error remain open. Path-based file creation and modification are denied; access through a preserved, pre-opened standard stream is outside this guarantee. The launcher requires Landlock ABI 3 or newer because it needs truncate and cross-directory link/rename controls.
 
-The seccomp filter is a limited syscall policy, not a network allowlist. It blocks the socket classes and io_uring syscalls listed above, but normal Internet-capable sockets and `connect()` calls are not denied. Do not use it as direct-egress protection.
+The seccomp filter is a limited syscall policy, not a network allowlist. It blocks the socket classes and io_uring syscalls listed above, but normal Internet-capable sockets and `connect()` calls are not denied. Do not use it alone as direct-egress protection.
+
+## Restrict connect destinations with cgroup eBPF
+
+Run the proxy separately, then start the egress wrapper with a writable cgroup v2 parent and a non-root agent UID. The launcher must have host permission to create the cgroup and attach/query BPF programs. It starts the child only after both filters are attached and the child has been placed in the new cgroup:
+
+```sh
+./build/shadow-mcp-proxy --allowlist examples/allowlist.txt --port 8765
+sudo ./build/shadow-mcp-sandbox --cgroup-root /sys/fs/cgroup \
+  --proxy-port 8765 --uid "$(id -u)" -- /opt/agent/bin/agent --serve
+```
+
+The command must be an absolute executable path. The child receives only the configured proxy environment variables; other launcher environment values are not inherited. These variables are a convenience, not the enforcement mechanism. The cgroup wrapper and `shadow-mcp-run` are composable but separate; `shadow-mcp-run` intentionally gives its child an empty environment, so when nesting it, configure the proxy through the agent's explicit configuration or command-line settings. `shadow-mcp-run` remains the filesystem/seccomp layer; the cgroup wrapper does not replace it.
+
+The cgroup parent must be writable by the launcher, and the target identity must be unable to write `cgroup.procs` in any visible ancestor of that parent. The wrapper rejects a subtree-only cgroup mount so it can walk to the visible hierarchy root for this check. It also refuses launch if the effective BPF chain contains anything other than its own filter, if the kernel cannot query that chain, if `cgroup.kill` is unavailable, or if required BPF operations fail. It retains the filters if cleanup cannot prove the cgroup empty. This does not cover unconnected UDP `sendto()` or inherited/pre-connected standard descriptors; use a network namespace or another host firewall policy where those paths matter.
 
 ## Research and design
 
@@ -108,9 +132,9 @@ The seccomp filter is a limited syscall policy, not a network allowlist. It bloc
 
 ## Project status
 
-Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, decision-only audit, policy and IPv4/IPv6 unit tests, TCP tunnel regression tests, proxy request/header smoke tests, Linux descriptor-pressure recovery, and a Linux Landlock/seccomp launcher with an integration test. Not implemented: writable sandbox output grants, automatic runtime dependency discovery, automatic proxy integration, cgroup/eBPF or network-namespace egress prevention, fanotify monitoring, policy reload, GUI, or background service.
+Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, decision-only audit, policy and IPv4/IPv6 unit tests, TCP tunnel regression tests, proxy request/header smoke tests, Linux descriptor-pressure recovery, a Linux Landlock/seccomp launcher with an integration test, and an opt-in cgroup v2/eBPF wrapper that restricts connect-hook destinations. Not implemented: writable sandbox output grants, automatic runtime dependency discovery or proxy integration, comprehensive filtering of unconnected UDP/inherited sockets, a network-namespace egress layer, fanotify monitoring, policy reload, GUI, or background service.
 
-The launcher, proxy, and tests compiled and all six CTest cases passed on the current AArch64 Linux sandbox. The code has not been externally audited.
+The code has not been externally audited. Privileged cgroup attach/traffic enforcement remains unverified on this sandbox because it cannot write the cgroup filesystem and lacks the required BPF capabilities; the CTest integration test is expected to skip without an explicitly delegated cgroup v2 parent.
 
 ## License
 
