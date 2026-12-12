@@ -2,7 +2,6 @@
 
 Shadow-MCP is a Linux-first AI agent security project for local MCP servers and developer tools. It provides a C++ HTTPS `CONNECT` proxy with default-deny hostname allowlists and IANA-informed destination screening, a Linux Landlock/seccomp filesystem and syscall launcher, and an optional cgroup v2/eBPF wrapper for limiting socket `connect()` destinations. These components remain separate and are not a complete host firewall.
 
-**Search terms:** MCP security, Model Context Protocol security, AI agent firewall, local MCP server sandbox, Linux security, C++ HTTPS proxy, SSRF protection, eBPF, Landlock.
 
 ## Security status and boundaries
 
