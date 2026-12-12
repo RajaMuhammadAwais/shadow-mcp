@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -51,12 +52,45 @@ std::vector<std::string> needed_libraries(const fs::path& file, std::vector<std:
     while (std::getline(lines, line)) {
         if (std::regex_search(line, match, needed)) names.push_back(match[1].str());
         if (std::regex_search(line, match, path_tag)) {
-            std::istringstream paths(match[2].str());
+            std::string encoded_path = match[2].str();
+            const std::string origin = file.parent_path().string();
+            for (const std::string& token : {std::string("$ORIGIN"), std::string("${ORIGIN}")}) {
+                std::size_t position = 0;
+                while ((position = encoded_path.find(token, position)) != std::string::npos) {
+                    encoded_path.replace(position, token.size(), origin);
+                    position += origin.size();
+                }
+            }
+            std::istringstream paths(encoded_path);
             std::string path;
             while (std::getline(paths, path, ':')) if (!path.empty() && path.find('$') == std::string::npos) search_paths.push_back(path);
         }
     }
     return names;
+}
+
+std::map<std::string, fs::path> loader_cache_entries() {
+    std::map<std::string, fs::path> entries;
+    const char* ldconfig_path = nullptr;
+    for (const char* candidate : {"/usr/sbin/ldconfig", "/sbin/ldconfig"}) {
+        if (::access(candidate, X_OK) == 0) {
+            ldconfig_path = candidate;
+            break;
+        }
+    }
+    if (ldconfig_path == nullptr) return entries;
+    const std::string command = std::string(ldconfig_path) + " -p 2>/dev/null";
+    FILE* pipe = ::popen(command.c_str(), "r");
+    if (pipe == nullptr) return entries;
+    std::array<char, 4096> buffer{};
+    const std::regex line(R"(^\s*([^ ]+)\s+\([^)]*\)\s+=>\s+(\S+)\s*$)");
+    std::smatch match;
+    while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
+        const std::string text(buffer.data());
+        if (std::regex_match(text, match, line)) entries.emplace(match[1].str(), fs::path(match[2].str()));
+    }
+    (void)::pclose(pipe);
+    return entries;
 }
 
 fs::path resolve_library(const std::string& name, const fs::path& origin, const std::vector<std::string>& rpaths) {
@@ -73,6 +107,9 @@ fs::path resolve_library(const std::string& name, const fs::path& origin, const 
     for (const char* directory : {"/lib", "/usr/lib", "/lib/aarch64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu"}) {
         candidates.emplace_back(directory).append(name);
     }
+    static const std::map<std::string, fs::path> cache = loader_cache_entries();
+    const auto cached = cache.find(name);
+    if (cached != cache.end()) candidates.push_back(cached->second);
     for (const fs::path& candidate : candidates) {
         std::error_code error;
         if (fs::is_regular_file(candidate, error)) return fs::canonical(candidate, error);
