@@ -87,6 +87,9 @@ with tempfile.TemporaryDirectory(prefix="shadow-mcp-sandbox-") as temporary:
     def run_probe(*args, env=None, pass_fds=()):
         require_success(base + ["--", child, *args], env=env, pass_fds=pass_fds)
 
+    proxy_base = [launcher, "--proxy-url", "http://127.0.0.1:8765"] + base[1:]
+    require_success(proxy_base + ["--", child, "proxy-environment", "http://127.0.0.1:8765"])
+
     run_probe("read", str(safe_file))
     run_probe("read-denied", str(env_file))
     run_probe("read-denied", str(alias_file))

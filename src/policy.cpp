@@ -69,7 +69,8 @@ HostPolicy::HostPolicy(std::vector<std::string> rules) {
 Decision HostPolicy::evaluate(const std::string& input, unsigned short port) const {
     const auto host = normalize_host(input);
     if (!is_valid_dns_name(host)) return {false, "invalid_or_non_dns_host"};
-    if (host == "localhost" || (host.size() > 10 && host.compare(host.size() - 10, 10, ".localhost") == 0)) {
+    if (host == "localhost" || host == "local" ||
+        (host.size() > 10 && host.compare(host.size() - 10, 10, ".localhost") == 0)) {
         return {false, "localhost_name_denied"};
     }
     if (host.size() >= 6 && host.compare(host.size() - 6, 6, ".local") == 0) {

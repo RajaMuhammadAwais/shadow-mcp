@@ -66,6 +66,22 @@ int expect_socketpair_denied(int domain, int type, int protocol) {
     }
     return errno == EPERM ? 0 : 2;
 }
+
+int expect_proxy_environment(const char* expected) {
+    const char* names[] = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
+                           "https_proxy", "all_proxy"};
+    for (const char* name : names) {
+        const char* value = std::getenv(name);
+        if (value == nullptr || std::string(value) != expected) return 1;
+    }
+    const char* upper_no_proxy = std::getenv("NO_PROXY");
+    const char* lower_no_proxy = std::getenv("no_proxy");
+    return upper_no_proxy != nullptr && lower_no_proxy != nullptr &&
+                   std::string(upper_no_proxy) == "127.0.0.1,localhost" &&
+                   std::string(lower_no_proxy) == "127.0.0.1,localhost"
+               ? 0
+               : 1;
+}
 }
 
 int main(int argc, char** argv) {
@@ -102,6 +118,9 @@ int main(int argc, char** argv) {
     }
     if (mode == "clean-environment" && argc == 2) {
         return std::getenv("SHADOW_TEST_SECRET") == nullptr ? 0 : 1;
+    }
+    if (mode == "proxy-environment" && argc == 3) {
+        return expect_proxy_environment(argv[2]);
     }
     if (mode == "fd-closed" && argc == 3) {
         char* end = nullptr;

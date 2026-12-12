@@ -25,6 +25,7 @@ int main() {
     expect(!policy.evaluate("eviltrusted.test", 443).allowed, "suffix match requires label boundary");
     expect(!policy.evaluate("api.example.com", 80).allowed, "non-443 ports denied");
     expect(!policy.evaluate("localhost", 443).allowed, "localhost denied");
+    expect(!policy.evaluate("local", 443).allowed, "exact local mDNS name denied");
     expect(!policy.evaluate("host.local", 443).allowed, "local mDNS name denied");
     expect(!policy.evaluate("127.0.0.1", 443).allowed, "IP literals rejected as non-DNS names");
     expect(!policy.evaluate("bad..example.com", 443).allowed, "malformed hostname rejected");

@@ -37,6 +37,12 @@ int main() {
     expect_v4("10.1.2.3", false);
     expect_v4("100.64.0.1", false);
     expect_v4("127.0.0.1", false);
+    expect_v4("192.0.0.1", false);
+    expect_v4("192.0.0.8", false);
+    expect_v4("192.0.0.9", false);
+    expect_v4("192.0.0.10", false);
+    expect_v4("192.0.0.170", false);
+    expect_v4("192.0.0.171", false);
     expect_v4("169.254.169.254", false);
     expect_v4("192.0.2.1", false);
     expect_v4("192.88.99.1", false);
