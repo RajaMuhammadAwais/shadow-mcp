@@ -1,0 +1,40 @@
+#include "shadow/policy.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+void expect(bool condition, const std::string& name) {
+    if (!condition) {
+        std::cerr << "FAIL: " << name << '\n';
+        std::exit(1);
+    }
+    std::cout << "PASS: " << name << '\n';
+}
+}
+
+int main() {
+    const shadow::HostPolicy policy({"api.example.com", "*.trusted.test"});
+    expect(policy.evaluate("API.EXAMPLE.COM.", 443).allowed, "case and trailing-dot normalization");
+    expect(!policy.evaluate("api.example.com..", 443).allowed, "repeated trailing dots rejected");
+    expect(policy.evaluate("one.trusted.test", 443).allowed, "wildcard allows subdomain");
+    expect(!policy.evaluate("trusted.test", 443).allowed, "wildcard excludes apex");
+    expect(!policy.evaluate("eviltrusted.test", 443).allowed, "suffix match requires label boundary");
+    expect(!policy.evaluate("api.example.com", 80).allowed, "non-443 ports denied");
+    expect(!policy.evaluate("localhost", 443).allowed, "localhost denied");
+    expect(!policy.evaluate("host.local", 443).allowed, "local mDNS name denied");
+    expect(!policy.evaluate("127.0.0.1", 443).allowed, "IP literals rejected as non-DNS names");
+    expect(!policy.evaluate("bad..example.com", 443).allowed, "malformed hostname rejected");
+    expect(!policy.evaluate("not-listed.example", 443).allowed, "default deny");
+    bool invalid_rule_threw = false;
+    try {
+        const shadow::HostPolicy invalid({"*.bad..example"});
+    } catch (const std::invalid_argument&) {
+        invalid_rule_threw = true;
+    }
+    expect(invalid_rule_threw, "malformed allowlist rule fails closed");
+    return 0;
+}

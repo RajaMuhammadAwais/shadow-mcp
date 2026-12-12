@@ -1,0 +1,4 @@
+# One exact DNS hostname or *.suffix wildcard per line.
+# Wildcards match subdomains only, not the suffix apex.
+# Keep this list narrow for the specific agent workload.
+api.github.com

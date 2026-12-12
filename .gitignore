@@ -1,0 +1,9 @@
+build/
+*.log
+*.jsonl
+shadow-mcp-proxy
+shadow-mcp-proxy-asan
+policy_tests
+policy_tests-asan
+address_policy_tests
+address_policy_tests-asan
