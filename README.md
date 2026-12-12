@@ -12,13 +12,22 @@ The proxy binds to `127.0.0.1`, requires an explicit hostname allowlist, accepts
 
 ## Build and test
 
-With CMake installed:
+On Ubuntu or Debian, install CMake, a C++ compiler, and Python 3:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y cmake g++ python3
+```
+
+CMake 3.16 or later and a C++17 compiler are required. Configure and build the project, then run its tests with CTest:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
+
+CTest runs the C++ policy, address-policy, and tunnel tests. When Python 3 is available, it also runs the proxy smoke test and, on Linux, the file-descriptor-pressure recovery test.
 
 Or build directly with GCC or Clang:
 
