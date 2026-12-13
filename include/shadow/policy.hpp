@@ -8,6 +8,7 @@ namespace shadow {
 struct Decision {
     bool allowed;
     std::string reason;
+    std::string matched_rule;
 };
 
 class HostPolicy {

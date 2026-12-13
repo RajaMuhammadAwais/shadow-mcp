@@ -19,8 +19,10 @@ void expect(bool condition, const std::string& name) {
 int main() {
     const shadow::HostPolicy policy({"api.example.com", "*.trusted.test"});
     expect(policy.evaluate("API.EXAMPLE.COM.", 443).allowed, "case and trailing-dot normalization");
+    expect(policy.evaluate("api.example.com", 443).matched_rule == "api.example.com", "exact allowlist rule identity");
     expect(!policy.evaluate("api.example.com..", 443).allowed, "repeated trailing dots rejected");
     expect(policy.evaluate("one.trusted.test", 443).allowed, "wildcard allows subdomain");
+    expect(policy.evaluate("one.trusted.test", 443).matched_rule == "*.trusted.test", "wildcard allowlist rule identity");
     expect(!policy.evaluate("trusted.test", 443).allowed, "wildcard excludes apex");
     expect(!policy.evaluate("eviltrusted.test", 443).allowed, "suffix match requires label boundary");
     expect(!policy.evaluate("api.example.com", 80).allowed, "non-443 ports denied");

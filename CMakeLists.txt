@@ -9,8 +9,12 @@ add_library(shadow_policy src/policy.cpp src/address_policy.cpp)
 target_include_directories(shadow_policy PUBLIC include)
 target_compile_options(shadow_policy PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
+add_library(shadow_audit src/audit.cpp)
+target_include_directories(shadow_audit PUBLIC include)
+target_compile_options(shadow_audit PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+
 add_executable(shadow-mcp-proxy src/main.cpp src/proxy.cpp src/tunnel.cpp)
-target_link_libraries(shadow-mcp-proxy PRIVATE shadow_policy pthread)
+target_link_libraries(shadow-mcp-proxy PRIVATE shadow_policy shadow_audit pthread)
 target_compile_options(shadow-mcp-proxy PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -76,6 +80,11 @@ if(BUILD_TESTING)
     target_link_libraries(tunnel_tests PRIVATE pthread)
     target_compile_options(tunnel_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME tunnel_tests COMMAND tunnel_tests)
+
+    add_executable(audit_tests tests/audit_test.cpp)
+    target_link_libraries(audit_tests PRIVATE shadow_audit pthread)
+    target_compile_options(audit_tests PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    add_test(NAME audit_tests COMMAND audit_tests)
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(elf_dependencies_tests tests/elf_dependencies_test.cpp)

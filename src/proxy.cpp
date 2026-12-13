@@ -1,4 +1,5 @@
 #include "shadow/address_policy.hpp"
+#include "shadow/audit.hpp"
 #include "shadow/policy.hpp"
 #include "shadow/tunnel.hpp"
 
@@ -6,6 +7,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -16,11 +18,10 @@
 #include <chrono>
 #include <cctype>
 #include <cstring>
-#include <ctime>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -33,35 +34,17 @@ constexpr int kMaxClients = 64;
 constexpr int kConnectTimeoutMs = 5000;
 constexpr int kRequestHeaderTimeoutMs = 10000;
 std::atomic<int> active_clients{0};
-std::mutex log_mutex;
+std::mutex clients_mutex;
+std::set<int> client_fds;
+volatile sig_atomic_t stop_requested = 0;
 
-std::string json_escape(const std::string& in) {
-    std::ostringstream out;
-    for (const unsigned char c : in) {
-        switch (c) {
-            case '"': out << "\\\""; break;
-            case '\\': out << "\\\\"; break;
-            case '\n': out << "\\n"; break;
-            case '\r': out << "\\r"; break;
-            case '\t': out << "\\t"; break;
-            default:
-                if (c < 0x20) out << "?";
-                else out << static_cast<char>(c);
-        }
-    }
-    return out.str();
+void handle_stop_signal(int) {
+    stop_requested = 1;
 }
 
-void audit(const std::string& action, const std::string& host, unsigned short port, const std::string& reason) {
-    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::tm tm{};
-    gmtime_r(&now, &tm);
-    std::ostringstream timestamp;
-    timestamp << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
-    std::lock_guard<std::mutex> lock(log_mutex);
-    std::cout << "{\"time\":\"" << timestamp.str() << "\",\"action\":\"" << json_escape(action)
-              << "\",\"host\":\"" << json_escape(host) << "\",\"port\":" << port
-              << ",\"reason\":\"" << json_escape(reason) << "\"}" << std::endl;
+void stop_clients() {
+    std::lock_guard<std::mutex> lock(clients_mutex);
+    for (const int fd : client_fds) (void)::shutdown(fd, SHUT_RDWR);
 }
 
 bool send_all(int fd, const char* data, std::size_t size) {
@@ -191,40 +174,42 @@ bool parse_connect_target(const std::string& request, std::string& host, unsigne
     return shadow::is_valid_dns_name(shadow::normalize_host(host));
 }
 
-void handle_client(int client, const shadow::HostPolicy& policy) {
+void handle_client(int client, const shadow::HostPolicy& policy,
+                   shadow::AuditLogger& audit, std::uint64_t interaction_id) {
     std::string request;
     if (!read_request(client, request)) {
         respond(client, 400, "Bad Request");
-        audit("deny", "", 0, "invalid_or_oversized_request");
+        audit.record(interaction_id, "proxy_request", "deny", "", 0, "invalid_or_oversized_request");
         return;
     }
     std::string host;
     unsigned short port = 0;
     if (!parse_connect_target(request, host, port)) {
         respond(client, 400, "Bad Request");
-        audit("deny", "", 0, "connect_only_and_dns_hostname_required");
+        audit.record(interaction_id, "proxy_request", "deny", "", 0, "connect_only_and_dns_hostname_required");
         return;
     }
     host = shadow::normalize_host(host);
     const auto decision = policy.evaluate(host, port);
     if (!decision.allowed) {
         respond(client, 403, "Forbidden");
-        audit("deny", host, port, decision.reason);
+        audit.record(interaction_id, "proxy_connect", "deny", host, port, decision.reason);
         return;
     }
     std::string connection_reason;
     const int upstream = connect_public(host, port, connection_reason);
     if (upstream < 0) {
         respond(client, 502, "Bad Gateway");
-        audit("deny", host, port, connection_reason);
+        audit.record(interaction_id, "proxy_connect", "deny", host, port, connection_reason, decision.matched_rule);
         return;
     }
     static constexpr char established[] = "HTTP/1.1 200 Connection Established\r\n\r\n";
     if (!send_all(client, established, sizeof(established) - 1)) {
         ::close(upstream);
+        audit.record(interaction_id, "proxy_connect", "deny", host, port, "client_write_failed", decision.matched_rule);
         return;
     }
-    audit("allow", host, port, decision.reason);
+    audit.record(interaction_id, "proxy_connect", "allow", host, port, decision.reason, decision.matched_rule);
     shadow::detail::relay_bidirectional(client, upstream);
     ::close(upstream);
 }
@@ -247,8 +232,10 @@ std::vector<std::string> read_allowlist(const std::string& path) {
 
 }  // namespace
 
-int run_proxy(const std::string& allowlist_path, unsigned short port) {
+int run_proxy(const std::string& allowlist_path, unsigned short port, shadow::AuditOptions audit_options) {
     try {
+        stop_requested = 0;
+        shadow::AuditLogger audit(std::move(audit_options));
         shadow::HostPolicy policy(read_allowlist(allowlist_path));
         int server = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (server < 0) throw std::runtime_error("socket() failed");
@@ -264,14 +251,35 @@ int run_proxy(const std::string& allowlist_path, unsigned short port) {
             throw std::runtime_error("bind/listen failed: " + error);
         }
         std::cerr << "Shadow-MCP proxy listening on 127.0.0.1:" << port
-                  << " (CONNECT :443 only; policy decisions logged as JSONL)\n";
+                  << " (CONNECT :443 only; JSONL audit records)\n";
+        struct sigaction stop_action {};
+        stop_action.sa_handler = handle_stop_signal;
+        sigemptyset(&stop_action.sa_mask);
+        stop_action.sa_flags = 0;
+        if (::sigaction(SIGINT, &stop_action, nullptr) < 0 || ::sigaction(SIGTERM, &stop_action, nullptr) < 0) {
+            const std::string error = std::strerror(errno);
+            ::close(server);
+            throw std::runtime_error("cannot install termination handlers: " + error);
+        }
+        struct sigaction ignore_pipe {};
+        ignore_pipe.sa_handler = SIG_IGN;
+        sigemptyset(&ignore_pipe.sa_mask);
+        if (::sigaction(SIGPIPE, &ignore_pipe, nullptr) < 0) {
+            const std::string error = std::strerror(errno);
+            ::close(server);
+            throw std::runtime_error("cannot ignore SIGPIPE: " + error);
+        }
         bool accept_failed = false;
         bool descriptor_pressure_logged = false;
-        while (true) {
+        while (!stop_requested) {
             const int client = ::accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
             if (client < 0) {
                 const int accept_error = errno;
-                if (accept_error == EINTR || accept_error == ECONNABORTED) continue;
+                if (accept_error == EINTR) {
+                    if (stop_requested) break;
+                    continue;
+                }
+                if (accept_error == ECONNABORTED) continue;
                 if (accept_error == EMFILE || accept_error == ENFILE) {
                     if (!descriptor_pressure_logged) {
                         std::cerr << "accept4 temporarily unavailable: " << std::strerror(accept_error) << '\n';
@@ -289,17 +297,26 @@ int run_proxy(const std::string& allowlist_path, unsigned short port) {
                 active_clients.fetch_sub(1);
                 respond(client, 503, "Service Unavailable");
                 ::close(client);
-                audit("deny", "", 0, "connection_limit_reached");
+                audit.record(audit.begin_interaction(), "proxy_client", "deny", "", 0, "connection_limit_reached");
                 continue;
             }
+            {
+                std::lock_guard<std::mutex> lock(clients_mutex);
+                client_fds.insert(client);
+            }
+            const std::uint64_t interaction_id = audit.begin_interaction();
             try {
-                std::thread worker([client, &policy]() {
+                std::thread worker([client, &policy, &audit, interaction_id]() {
                     try {
-                        handle_client(client, policy);
+                        handle_client(client, policy, audit, interaction_id);
                     } catch (const std::exception& e) {
                         std::cerr << "client handler failed: " << e.what() << '\n';
                     } catch (...) {
                         std::cerr << "client handler failed with an unknown exception\n";
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(clients_mutex);
+                        client_fds.erase(client);
                     }
                     ::close(client);
                     active_clients.fetch_sub(1);
@@ -307,21 +324,26 @@ int run_proxy(const std::string& allowlist_path, unsigned short port) {
                 worker.detach();
             } catch (const std::exception& e) {
                 active_clients.fetch_sub(1);
+                {
+                    std::lock_guard<std::mutex> lock(clients_mutex);
+                    client_fds.erase(client);
+                }
                 respond(client, 503, "Service Unavailable");
                 ::close(client);
-                audit("deny", "", 0, "worker_creation_failed");
+                audit.record(interaction_id, "proxy_client", "deny", "", 0, "worker_creation_failed");
                 std::cerr << "cannot start client worker: " << e.what() << '\n';
             }
         }
         ::close(server);
+        stop_clients();
+        while (active_clients.load() != 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        const bool audit_flushed = audit.flush();
         if (accept_failed) {
-            // Detached client handlers reference policy; keep it alive until
-            // every handler has finished before returning from this function.
-            while (active_clients.load() != 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
             return 1;
         }
+        if (!audit_flushed) return 1;
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "shadow-mcp: " << e.what() << '\n';

@@ -4,7 +4,7 @@ Shadow-MCP is a Linux-first AI agent security project for local MCP servers and 
 
 ![Shadow-MCP threat story](docs/shadow-mcp-threat-story.gif)
 
-The demo shows the intended threat boundary: a local MCP server attempts to read `~/.ssh/id_rsa` and connect to `evil.com`; Landlock denies the file access, the hostname policy denies the egress request, and decision-only JSON audit records are emitted without logging secret contents.
+The demo shows the intended threat boundary: a local MCP server attempts to read `~/.ssh/id_rsa` and connect to `evil.com`; Landlock denies the file access, the hostname policy denies the egress request, and structured decision-only JSONL records are emitted without logging secret contents.
 
 
 ## Security status and boundaries
@@ -19,7 +19,7 @@ This is deliberately not a complete network firewall: unconnected UDP `sendto()`
 
 Landlock's filesystem policy does not conceal filenames in readable directories: directory listing is allowed, while file contents are granted individually. Symlinks and special files receive no read grant. `--deny-read` excludes the selected path and matching inode (including hard-link aliases) from the rules it creates; it must be inside an `--allow-read` root. Paths outside every read root are denied by default. The launcher preserves stdin, stdout, and stderr. Data or access already carried through those streams is outside the path policy; a stream may refer to a pre-opened file or socket. Landlock does not restrict filesystem objects opened before enforcement, and seccomp does not revoke an already-open socket descriptor. Treat standard streams as explicit grants and do not connect them to sensitive files or unauthorized sockets.
 
-This is an early research prototype, not a production security product. The kernel and launcher are trusted. Root, a compromised kernel, or a same-privilege attacker able to alter or debug the launcher are outside the protection boundary. The proxy binds to `127.0.0.1`, requires an explicit hostname allowlist, accepts HTTP/1.x `CONNECT` requests to TCP port 443, rejects IP literals and local names, screens common special-purpose destination ranges after DNS resolution, and writes decision-only JSON Lines to stdout. It does not decrypt TLS or inspect HTTPS request data. DNS resolution still uses synchronous `getaddrinfo()` and is not covered by the TCP connect-attempt timeout.
+This is an early research prototype, not a production security product. The kernel and launcher are trusted. Root, a compromised kernel, or a same-privilege attacker able to alter or debug the launcher are outside the protection boundary. The proxy binds to `127.0.0.1`, requires an explicit hostname allowlist, accepts HTTP/1.x `CONNECT` requests to TCP port 443, rejects IP literals and local names, screens common special-purpose destination ranges after DNS resolution, and emits structured JSONL to stdout or an optional private file. It does not decrypt TLS or inspect HTTPS request data. DNS resolution still uses synchronous `getaddrinfo()` and is not covered by the TCP connect-attempt timeout.
 
 ## Automatically discover runtime dependencies
 
@@ -91,7 +91,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-CTest runs the policy, address-policy, and tunnel tests. When Python 3 is available, it also runs the proxy smoke test and, on Linux, the file-descriptor-pressure and sandbox smoke tests. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. The privileged eBPF smoke test is added only when the optional build is enabled; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
+CTest runs the policy, address-policy, tunnel, and audit tests. When Python 3 is available, it also runs the proxy smoke test and, on Linux, the file-descriptor-pressure and sandbox smoke tests. The audit tests check JSONL structure, interaction and policy correlation, queue-loss reporting, file permissions, rotation, unsafe targets, FIFO rejection, and pre-existing backup protection. The proxy smoke test checks stdout compatibility and the file sink. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. The privileged eBPF smoke test is added only when the optional build is enabled; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
 
 The default build does not depend on libbpf or clang. To enable the optional cgroup egress wrapper, install the additional development tools and rebuild:
 
@@ -105,16 +105,19 @@ Or build the proxy and its unit tests directly with GCC or Clang:
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wconversion -Iinclude \
-  src/main.cpp src/proxy.cpp src/tunnel.cpp src/policy.cpp src/address_policy.cpp -pthread -o shadow-mcp-proxy
+  src/main.cpp src/proxy.cpp src/tunnel.cpp src/policy.cpp src/address_policy.cpp src/audit.cpp -pthread -o shadow-mcp-proxy
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/policy_test.cpp src/policy.cpp src/address_policy.cpp -o policy_tests
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/address_policy_test.cpp src/address_policy.cpp -o address_policy_tests
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/tunnel_test.cpp src/tunnel.cpp -pthread -o tunnel_tests
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
+  tests/audit_test.cpp src/audit.cpp -pthread -o audit_tests
 ./policy_tests
 ./address_policy_tests
 ./tunnel_tests
+./audit_tests
 python3 tests/proxy_smoke.py ./shadow-mcp-proxy
 # Linux-only: exercise recovery after file-descriptor exhaustion.
 python3 tests/proxy_fd_pressure.py ./shadow-mcp-proxy
@@ -135,6 +138,18 @@ Edit `examples/allowlist.txt` for the agent's specific task. Add only required h
 ```sh
 ./build/shadow-mcp-proxy --allowlist examples/allowlist.txt --port 8765
 ```
+
+Audit JSONL goes to stdout by default. To use a local rotating file sink, pass an absolute path:
+
+```sh
+mkdir -p "$HOME/.local/state/shadow-mcp"
+./build/shadow-mcp-proxy --allowlist examples/allowlist.txt --port 8765 \
+  --audit-file "$HOME/.local/state/shadow-mcp/audit.jsonl"
+```
+
+Each event records UTC time, event ID, per-client interaction ID, process ID and process-instance ID, action, result, normalized hostname, port, reason, and the matched allowlist rule when one exists. The logger does not record request headers, TLS payloads, credentials, client addresses, file contents, or environment values. Its bounded queue holds 1024 records. Queue overflow produces an `audit_event_loss` JSONL notice; write, flush, or rotation failures are reported to stderr and can leave the audit trail incomplete without changing the network policy decision. A failed rotation stops further writes to that sink rather than appending without bound.
+
+The file sink requires an absolute path under a directory owned by the effective user or root that is not group/world writable. It rejects symlink and hard-link targets, appends records, sets the log and `.lock` sidecar to mode 0600, and takes an exclusive advisory lock for cooperating instances. Before rotation, existing backups are checked as singly linked regular files owned by the effective user and tightened to mode 0600. Rotation starts at 10 MiB and retains three backups. `fsync()` runs during flush, including graceful SIGINT/SIGTERM shutdown, but does not run after every event. DNS resolution remains synchronous, so a stalled resolver can delay shutdown and the final flush. Stdout can be collected by journald, but journal rate limiting and retention are configured by the host; the application cannot detect drops made by journald. Direct journald API integration is not implemented.
 
 Point a compatible client at the proxy:
 
@@ -184,11 +199,11 @@ The cgroup parent must be writable by the launcher, and the target identity must
 
 - [Research-backed architecture](ARCHITECTURE.md): threat model, trust boundaries, sourced design choices, implementation status, and roadmap.
 - [Detailed design and acceptance criteria](DESIGN.md): component behavior, enforcement boundaries, and release checks.
-- [Research notes and primary sources](docs/research-notes.md): MCP security, OWASP agentic risks, Landlock, seccomp, IANA address registries, and HTTP CONNECT.
+- [Research notes and primary sources](docs/research-notes.md): MCP security, OWASP agentic risks, Landlock, seccomp, IANA address registries, HTTP CONNECT, and audit logging controls.
 
 ## Project status
 
-Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, decision-only audit, policy and IPv4/IPv6 unit tests, TCP tunnel regression tests, proxy request/header smoke tests, Linux descriptor-pressure recovery, a Linux Landlock/seccomp launcher with static recursive ELF auto-dependency discovery, a fail-closed one-command wrapper, and an opt-in cgroup v2/eBPF wrapper that restricts connect-hook destinations. Not implemented: writable sandbox output grants, comprehensive filtering of unconnected UDP/inherited sockets, a network-namespace egress layer, fanotify monitoring, policy reload, GUI, or background service.
+Implemented: C++17 allowlist policy, loopback-only CONNECT proxy, address screening, connection limit, structured JSONL audit with stdout and protected rotating-file sinks, bounded-queue loss notices, event/process/interaction/policy correlation, policy and IPv4/IPv6 unit tests, TCP tunnel regression tests, proxy request/header and audit-sink smoke tests, Linux descriptor-pressure recovery, a Linux Landlock/seccomp launcher with static recursive ELF auto-dependency discovery, a fail-closed one-command wrapper, and an opt-in cgroup v2/eBPF wrapper that restricts connect-hook destinations. Not implemented: direct journald API integration, writable sandbox output grants, comprehensive filtering of unconnected UDP/inherited sockets, a network-namespace egress layer, fanotify monitoring, policy reload, GUI, or background service.
 
 The code has not been externally audited. Privileged cgroup attach/traffic enforcement remains unverified on this sandbox because it cannot write the cgroup filesystem and lacks the required BPF capabilities; the CTest integration test is expected to skip without an explicitly delegated cgroup v2 parent.
 
