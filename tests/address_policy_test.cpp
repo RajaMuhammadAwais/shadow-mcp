@@ -1,16 +1,29 @@
 #include "shadow/address_policy.hpp"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#endif
 
 #include <cstdlib>
 #include <iostream>
 #include <string>
 
 namespace {
+int parse_address(int family, const char* text, void* destination) {
+#ifdef _WIN32
+    return ::InetPtonA(family, text, destination);
+#else
+    return ::inet_pton(family, text, destination);
+#endif
+}
+
 void expect_v4(const char* text, bool expected) {
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    if (::inet_pton(AF_INET, text, &address.sin_addr) != 1) std::abort();
+    if (parse_address(AF_INET, text, &address.sin_addr) != 1) std::abort();
     const bool actual = shadow::is_public_destination(reinterpret_cast<const sockaddr*>(&address));
     if (actual != expected) {
         std::cerr << "FAIL IPv4 " << text << ": got " << actual << ", expected " << expected << '\n';
@@ -22,7 +35,7 @@ void expect_v4(const char* text, bool expected) {
 void expect_v6(const char* text, bool expected) {
     sockaddr_in6 address{};
     address.sin6_family = AF_INET6;
-    if (::inet_pton(AF_INET6, text, &address.sin6_addr) != 1) std::abort();
+    if (parse_address(AF_INET6, text, &address.sin6_addr) != 1) std::abort();
     const bool actual = shadow::is_public_destination(reinterpret_cast<const sockaddr*>(&address));
     if (actual != expected) {
         std::cerr << "FAIL IPv6 " << text << ": got " << actual << ", expected " << expected << '\n';

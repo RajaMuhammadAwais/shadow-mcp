@@ -1,6 +1,6 @@
 #pragma once
 
-#include <sys/socket.h>
+struct sockaddr;
 
 namespace shadow {
 

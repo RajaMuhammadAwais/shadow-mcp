@@ -63,6 +63,23 @@ jobs:
       - name: Test
         run: ctest --test-dir build/macos --output-on-failure
 
+  windows-policy-core-build-test:
+    name: Windows shared policy-core build and tests
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+
+      - name: Configure
+        run: cmake -S . -B build/windows -DSHADOW_ENABLE_CGROUP_EGRESS=OFF
+
+      - name: Build shared policy targets only
+        run: cmake --build build/windows --config Release --parallel 2 --target policy_tests address_policy_tests
+
+      - name: Test shared policy targets only
+        run: ctest --test-dir build/windows -C Release --output-on-failure -R "policy_tests|address_policy_tests"
+
   cgroup-ebpf-build-test:
     name: Optional cgroup eBPF build and tests
     runs-on: ubuntu-24.04
