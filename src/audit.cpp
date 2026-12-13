@@ -378,15 +378,15 @@ public:
                 const std::string& reason, const std::string& policy_rule) noexcept {
         try {
             const std::uint64_t event_sequence = event_sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
-            const std::string line = make_event_line(process_id_, process_instance_id_, event_sequence, interaction_id,
-                                                     action, result, host, port, reason, policy_rule);
+            std::string line = make_event_line(process_id_, process_instance_id_, event_sequence, interaction_id,
+                                               action, result, host, port, reason, policy_rule);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (stopping_ || sink_failed_ || queue_.size() >= queue_capacity_) {
                     ++pending_drops_;
                     total_drops_.fetch_add(1, std::memory_order_relaxed);
                 } else {
-                    queue_.push_back(line);
+                    queue_.push_back(std::move(line));
                 }
             }
             ready_.notify_one();

@@ -68,6 +68,18 @@ with tempfile.TemporaryDirectory(prefix="shadow-proxy-smoke-") as directory:
         wrong_port = request(port, "CONNECT allowed.example:80 HTTP/1.1\r\nHost: allowed.example\r\n\r\n")
         assert wrong_port.startswith("HTTP/1.1 403"), wrong_port
 
+        tab_delimited = request(port, "CONNECT\tnot-allowed.example:443\tHTTP/1.1\r\nHost: not-allowed.example\r\n\r\n")
+        assert tab_delimited.startswith("HTTP/1.1 403"), tab_delimited
+
+        extra_request_token = request(port, "CONNECT not-allowed.example:443 HTTP/1.1 extra\r\n\r\n")
+        assert extra_request_token.startswith("HTTP/1.1 400"), extra_request_token
+
+        invalid_port = request(port, "CONNECT not-allowed.example:abc HTTP/1.1\r\n\r\n")
+        assert invalid_port.startswith("HTTP/1.1 400"), invalid_port
+
+        oversized_port = request(port, "CONNECT not-allowed.example:999999 HTTP/1.1\r\n\r\n")
+        assert oversized_port.startswith("HTTP/1.1 400"), oversized_port
+
         malformed = request(port, "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
         assert malformed.startswith("HTTP/1.1 400"), malformed
 
@@ -99,6 +111,10 @@ with tempfile.TemporaryDirectory(prefix="shadow-proxy-smoke-") as directory:
     denied_record = next(record for record in stdout_records if record.get("host") == "not-allowed.example")
     assert denied_record["action"] == "proxy_connect" and denied_record["result"] == "deny"
     assert denied_record["reason"] == "host_not_allowlisted" and denied_record["policy_rule"] is None
+    malformed_host_records = [record for record in stdout_records
+                              if record["reason"] == "connect_only_and_dns_hostname_required"]
+    assert malformed_host_records and all(record["host"] == "" and record["port"] == 0
+                                          for record in malformed_host_records)
 
     audit_path = os.path.join(directory, "audit.jsonl")
     audit_port = free_port()

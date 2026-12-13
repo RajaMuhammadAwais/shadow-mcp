@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cctype>
 #include <cstring>
@@ -25,6 +26,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -152,26 +155,33 @@ bool read_request(int fd, std::string& request) {
     return false;
 }
 
-bool parse_connect_target(const std::string& request, std::string& host, unsigned short& port) {
+bool parse_connect_target(const std::string& request, std::string_view& host, unsigned short& port) {
     const auto line_end = request.find("\r\n");
     if (line_end == std::string::npos) return false;
-    std::istringstream line(request.substr(0, line_end));
-    std::string method, target, version, extra;
-    if (!(line >> method >> target >> version) || line >> extra || method != "CONNECT" ||
+    const std::string_view line(request.data(), line_end);
+    std::size_t position = 0;
+    const auto next_token = [&line, &position](std::string_view& token) {
+        while (position < line.size() && std::isspace(static_cast<unsigned char>(line[position]))) ++position;
+        if (position == line.size()) return false;
+        const auto token_start = position;
+        while (position < line.size() && !std::isspace(static_cast<unsigned char>(line[position]))) ++position;
+        token = line.substr(token_start, position - token_start);
+        return true;
+    };
+    std::string_view method, target, version, extra;
+    if (!next_token(method) || !next_token(target) || !next_token(version) || next_token(extra) ||
+        method != "CONNECT" ||
         (version != "HTTP/1.0" && version != "HTTP/1.1")) return false;
     const auto colon = target.rfind(':');
     if (colon == std::string::npos || colon == 0 || colon + 1 == target.size()) return false;
     host = target.substr(0, colon);
     const auto port_text = target.substr(colon + 1);
-    if (!std::all_of(port_text.begin(), port_text.end(), [](unsigned char c) { return std::isdigit(c); })) return false;
-    try {
-        const auto parsed = std::stoul(port_text);
-        if (parsed == 0 || parsed > 65535) return false;
-        port = static_cast<unsigned short>(parsed);
-    } catch (...) {
-        return false;
-    }
-    return shadow::is_valid_dns_name(shadow::normalize_host(host));
+    unsigned int parsed = 0;
+    const auto parse_result = std::from_chars(port_text.data(), port_text.data() + port_text.size(), parsed);
+    if (parse_result.ec != std::errc{} || parse_result.ptr != port_text.data() + port_text.size() ||
+        parsed == 0 || parsed > 65535) return false;
+    port = static_cast<unsigned short>(parsed);
+    return true;
 }
 
 void handle_client(int client, const shadow::HostPolicy& policy,
@@ -182,15 +192,20 @@ void handle_client(int client, const shadow::HostPolicy& policy,
         audit.record(interaction_id, "proxy_request", "deny", "", 0, "invalid_or_oversized_request");
         return;
     }
-    std::string host;
+    std::string_view host_view;
     unsigned short port = 0;
-    if (!parse_connect_target(request, host, port)) {
+    if (!parse_connect_target(request, host_view, port)) {
         respond(client, 400, "Bad Request");
         audit.record(interaction_id, "proxy_request", "deny", "", 0, "connect_only_and_dns_hostname_required");
         return;
     }
-    host = shadow::normalize_host(host);
-    const auto decision = policy.evaluate(host, port);
+    const auto decision = policy.evaluate(host_view, port);
+    if (decision.reason == "invalid_or_non_dns_host") {
+        respond(client, 400, "Bad Request");
+        audit.record(interaction_id, "proxy_request", "deny", "", 0, "connect_only_and_dns_hostname_required");
+        return;
+    }
+    const std::string& host = decision.normalized_host;
     if (!decision.allowed) {
         respond(client, 403, "Forbidden");
         audit.record(interaction_id, "proxy_connect", "deny", host, port, decision.reason);
