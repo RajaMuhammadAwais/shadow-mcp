@@ -1,7 +1,15 @@
 #include "shadow/policy.hpp"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netdb.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -21,17 +29,32 @@ std::string normalize_host(std::string host) {
 bool is_valid_dns_name(const std::string& host) {
     if (host.empty() || host.size() > 253) return false;
     if (host.front() == '.' || host.back() == '.') return false;
+#ifdef _WIN32
+    IN_ADDR ipv4{};
+    if (::InetPtonA(AF_INET, host.c_str(), &ipv4) == 1) return false;
+#else
     in_addr ipv4{};
     if (::inet_pton(AF_INET, host.c_str(), &ipv4) == 1) return false;
+#endif
 
     // Resolvers may accept legacy IPv4 spellings such as 127.1, octal,
     // hexadecimal, or a single integer. Reject any host they parse as numeric.
+#ifdef _WIN32
+    ADDRINFOA hints{};
+#else
     addrinfo hints{};
+#endif
     hints.ai_family = AF_UNSPEC;
     hints.ai_flags = AI_NUMERICHOST;
+#ifdef _WIN32
+    PADDRINFOA numeric_result = nullptr;
+    if (::GetAddrInfoA(host.c_str(), nullptr, &hints, &numeric_result) == 0) {
+        ::FreeAddrInfoA(numeric_result);
+#else
     addrinfo* numeric_result = nullptr;
     if (::getaddrinfo(host.c_str(), nullptr, &hints, &numeric_result) == 0) {
         ::freeaddrinfo(numeric_result);
+#endif
         return false;
     }
 
