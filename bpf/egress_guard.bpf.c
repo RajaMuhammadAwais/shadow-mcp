@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/bpf.h>
 #include <linux/in.h>
-#include <linux/socket.h>
-#include <sys/socket.h>
 
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_endian.h>
+
+/* Linux socket values; avoid libc headers in the BPF compilation target. */
+enum {
+    SHADOW_AF_INET = 2,
+    SHADOW_SOCK_STREAM = 1,
+};
 
 struct proxy_endpoint {
     __u32 ipv4; /* Network byte order. */
@@ -29,8 +33,8 @@ static __always_inline int is_allowed_proxy(struct bpf_sock_addr *ctx)
     if (endpoint == 0)
         return 0;
 
-    return ctx->family == AF_INET &&
-           ctx->type == SOCK_STREAM &&
+    return ctx->family == SHADOW_AF_INET &&
+           ctx->type == SHADOW_SOCK_STREAM &&
            ctx->protocol == IPPROTO_TCP &&
            ctx->user_ip4 == endpoint->ipv4 &&
            ctx->user_port == bpf_htons(endpoint->port);
