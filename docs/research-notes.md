@@ -59,3 +59,19 @@
   - The dynamic loader can consult `/etc/ld.so.cache` when resolving shared objects. The sandbox must grant any loader inputs required by the target runtime explicitly.
 - `ldd(1)` manual page: https://man7.org/linux/man-pages/man1/ldd.1.html
   - The manual warns against using `ldd` on untrusted executables because some implementations may execute code to obtain dependency information. Static inspection such as `objdump -p` or `readelf -d` is safer for direct ELF dependency metadata, but transitive dependency resolution still needs to be done explicitly.
+
+## Audit logging hardening findings (retrieved 2026-12-13)
+
+- OWASP Logging Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html
+  - Security events should carry enough context for monitoring and investigation, including event time, event type, action, result, reason, and an interaction identifier that links events from one request.
+  - Do not directly log access tokens, passwords, encryption keys, or other primary secrets. Test logging for injection, unwanted side effects, resource exhaustion, missing permissions, and disk-full behavior.
+- Linux `open(2)`: https://man7.org/linux/man-pages/man2/open.2.html
+  - `O_APPEND` positions each write at end-of-file atomically on local filesystems, `O_CLOEXEC` avoids descriptor leakage races, and `O_NOFOLLOW` rejects a symbolic link in the final path component. `O_CREAT` mode is modified by umask, so the application should verify or tighten the resulting file mode.
+- Linux `write(2)`: https://man7.org/linux/man-pages/man2/write.2.html
+  - A write may be partial or interrupted after transferring bytes. Writers must retry the remaining bytes and surface errors. A successful write alone does not guarantee durable storage; `fsync()` is needed when durability is required.
+- systemd `journald.conf`: https://www.freedesktop.org/software/systemd/man/journald.conf.html
+  - Journald provides configurable message rate limiting with a generated dropped-message notice, and bounds storage with size, file-count, and rotation limits. Therefore stdout JSONL collected by systemd can use the system journal's configured retention, but the application must not assume journald is present or that no rate-limit drops occur.
+- `systemd.journal-fields(7)`: https://manpages.debian.org/testing/systemd/systemd.journal-fields.7.en.html
+  - The journal attaches trusted process metadata such as `_PID`, `_UID`, `_GID`, `_EXE`, and cgroup fields. User-supplied structured field names without a leading underscore are not independently validated by journald.
+- `flock(2)`: https://man7.org/linux/man-pages/man2/flock.2.html
+  - Locks are advisory and apply to an open file description. A local JSONL sink can use an exclusive lock to prevent multiple cooperating Shadow-MCP instances from rotating/writing the same configured file concurrently; this does not protect against writers that ignore the lock.

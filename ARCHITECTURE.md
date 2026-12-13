@@ -35,7 +35,7 @@ User / IDE
            |      +--> apply Landlock filesystem rules before exec
            |      +--> deny direct egress with cgroup/network policy
            |
-           +--> Audit sink: bounded queue, JSONL or journald, content redaction
+           +--> Audit sink: bounded queue, JSONL stdout/private file, content redaction
 
 Agent/MCP child -- broker-only route --> C++ local egress broker
                                               |
@@ -70,7 +70,9 @@ Do not enable TLS interception by default. It changes local certificate trust, c
 
 The MVP separates policy matching, HTTP request parsing, connection handling, and audit output. `HostPolicy` normalizes and matches hostnames. Exact rules and `*.suffix` rules are supported; a wildcard does not include the suffix apex. The policy defaults to deny. CONNECT requests to ports other than 443 are denied. Common non-global and special-purpose resolved IP ranges are not relayed. The deny policy conservatively blocks some IPv6 ranges that contain globally reachable special-purpose exceptions.
 
-Audit records currently contain a timestamp, action, host, port, and reason. The proxy does not log request bodies, credentials, headers, file contents, or environment variables. A production version still needs process identity, policy rule IDs, a durable log sink, restrictive file permissions, rotation, and dropped-event counters. Logs help identify suspicious behavior, but the policy or kernel layer must make the access decision. [2]
+Proxy audit records are JSONL with a UTC timestamp, event and interaction IDs, process and process-instance IDs, action, result, normalized host, port, reason, and the exact matched allowlist rule when one exists. The logger excludes request headers, payloads, credentials, client addresses, file contents, and environment values. The default sink is stdout; `--audit-file` selects an absolute local file path with 0600 file and lock permissions, a bounded queue, size-based rotation, and an exclusive advisory lock for cooperating instances. The sink rejects symlink and hard-link targets and group/world-writable parent directories. Before retention, backup entries are checked as owned singly linked regular files and tightened to mode 0600. Queue overflow emits an `audit_event_loss` JSONL record; write, flush, or rotation failure is reported to stderr and makes the final flush fail. Failed rotation disables the sink rather than permitting unbounded append growth. [2]
+
+The local file sink defaults to 10 MiB per file and three backups. It calls `fsync()` during flush, including graceful SIGINT/SIGTERM shutdown, rather than after each event. Synchronous DNS resolution can delay worker shutdown and the final flush. Rotation is size-bounded for accepted records but is not tamper-proof; an individual record larger than the configured file bound fails the sink. Advisory locking cannot constrain unrelated writers. Stdout can be collected by journald, but Shadow-MCP does not call the journald API or detect journal-side rate limiting and retention drops. Logging failure does not alter the network policy decision; it can leave the audit trail incomplete. The policy and kernel layers remain responsible for enforcement. [2]
 
 ## Current implementation
 
@@ -79,8 +81,8 @@ Audit records currently contain a timestamp, action, host, port, and reason. The
 - TCP port 443 restriction; strict and legacy numeric IP spellings, localhost, and mDNS names are rejected.
 - Common non-global and special-purpose destinations are screened after DNS resolution.
 - Bidirectional tunnel preserves TCP half-closes and bounds writes to non-reading peers.
-- Completed request headers are capped; decision-only JSON Lines output and a concurrent connection limit are applied.
-- Tests cover hostname/address policy, tunnel shutdown/backpressure, proxy request/header denials, and Linux descriptor-pressure recovery.
+- Completed request headers are capped; structured JSONL audit output and a concurrent connection limit are applied.
+- Tests cover hostname/address policy, matched-rule identity, tunnel shutdown/backpressure, audit queue loss, safe file paths and permissions, rotation, proxy request/header denials, and Linux descriptor-pressure recovery.
 - Linux `shadow-mcp-run` launcher with read-only Landlock policy (ABI 3+), exact executable grants, explicit read roots/exclusions, empty environment, nonstandard-FD closure, and the limited seccomp rules described above.
 - Sandbox integration test covers readable allowed file, `.env` and SSH-key exclusions, hard-link alias denial, symlink/outside-root denial, path-write denial, socket policy, clean environment, and inherited-FD closure.
 - Optional `shadow-mcp-sandbox` cgroup v2/eBPF wrapper restricts IPv4/IPv6 `connect()` to the configured IPv4 loopback TCP proxy endpoint, verifies the effective BPF chain, checks every cgroup ancestor for target-identity migration access, drops root to a specified non-root account, and supervises descendants with `cgroup.kill`.
@@ -93,7 +95,7 @@ Not implemented: automatic agent/proxy integration, writable output grants, runt
 1. **Current MVP:** proxy policy, TLS tunnel, audit, and tests.
 2. **Read-only Landlock/seccomp launcher (implemented):** explicit read/exclusion/executable grants, runtime ABI detection, empty environment, nonstandard-FD closure, socket/io_uring syscall filters, and sandbox integration tests.
 3. **Connect-hook egress guard (implemented, opt-in):** cgroup v2 placement and eBPF restriction of `connect()` to the broker endpoint, with effective-chain and migration checks. A complete network boundary still needs evaluation of unconnected UDP, inherited sockets, and a possible network-namespace route.
-4. **Audit hardening:** JSONL or journald output, restrictive permissions, rotation, event-loss reporting, and process/policy correlation.
+4. **Audit hardening (implemented):** structured JSONL, a stdout default and private local-file sink, bounded queue and explicit loss reporting, rotation, and process/interaction/policy correlation. Direct journald integration is not implemented.
 5. **Release readiness:** kernel compatibility matrix, malformed-request fuzzing, sanitizers, dependency/security review, threat-model review, and external assessment.
 
 ## Acceptance tests before claiming enforcement
@@ -105,6 +107,7 @@ Not implemented: automatic agent/proxy integration, writable output grants, runt
 - The broker denies disallowed hosts and ports, plus loopback, link-local, private, reserved, and metadata-service destinations.
 - Unsupported kernel features produce an explicit error instead of an unrestricted fallback.
 - Audit records decisions without content or secrets and makes event loss visible.
+- Audit smoke tests verify one-event-per-line JSON, action/result and policy correlation, stdout compatibility, file mode 0600, bounded rotation, queue-overflow notices, and rejection of symlink/hard-link targets. Journald-side retention and rate-limit behavior remains host-configured and is not detectable by the application.
 
 ## References
 

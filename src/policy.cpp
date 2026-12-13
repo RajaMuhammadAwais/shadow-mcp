@@ -68,27 +68,27 @@ HostPolicy::HostPolicy(std::vector<std::string> rules) {
 
 Decision HostPolicy::evaluate(const std::string& input, unsigned short port) const {
     const auto host = normalize_host(input);
-    if (!is_valid_dns_name(host)) return {false, "invalid_or_non_dns_host"};
+    if (!is_valid_dns_name(host)) return {false, "invalid_or_non_dns_host", {}};
     if (host == "localhost" || host == "local" ||
         (host.size() > 10 && host.compare(host.size() - 10, 10, ".localhost") == 0)) {
-        return {false, "localhost_name_denied"};
+        return {false, "localhost_name_denied", {}};
     }
     if (host.size() >= 6 && host.compare(host.size() - 6, 6, ".local") == 0) {
-        return {false, "local_name_denied"};
+        return {false, "local_name_denied", {}};
     }
-    if (port != 443) return {false, "port_not_allowed"};
+    if (port != 443) return {false, "port_not_allowed", {}};
 
     for (const auto& rule : rules_) {
         if (rule.rfind("*.", 0) == 0) {
             const auto suffix = rule.substr(1);  // Includes the dot boundary.
             if (host.size() > suffix.size() && host.compare(host.size() - suffix.size(), suffix.size(), suffix) == 0) {
-                return {true, "host_allowlist_match"};
+                return {true, "host_allowlist_match", rule};
             }
         } else if (host == rule) {
-            return {true, "host_allowlist_match"};
+            return {true, "host_allowlist_match", rule};
         }
     }
-    return {false, "host_not_allowlisted"};
+    return {false, "host_not_allowlisted", {}};
 }
 
 }  // namespace shadow

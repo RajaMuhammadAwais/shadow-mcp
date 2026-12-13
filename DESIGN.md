@@ -41,7 +41,7 @@ The launcher applies Landlock before `execve`, so the restrictions continue into
 
 `--allow-exec` grants read and execute access to an exact regular file. The command executable must be listed, as must any executable interpreter. Required shared libraries need explicit `--allow-read` grants. The launcher does not discover runtime dependencies or implicitly grant common system directories. Filesystem writes are denied; writable output roots are not implemented. The launcher checks required kernel support and fails rather than launching without Landlock or seccomp. The current ruleset handles filesystem rights only; it does not enable Landlock's network rights. Landlock is access control, not a complete read-telemetry feed.
 
-The launcher is a low-level primitive, not a complete agent manager. It does not resolve or validate MCP policy, automatically configure the proxy, add writable output grants, preserve selected environment values, or offer durable audit logs. Standard streams remain inherited. These behaviors must be treated as explicit trust and usability boundaries.
+The launcher is a low-level primitive, not a complete agent manager. It does not resolve or validate MCP policy, automatically configure the proxy, add writable output grants, preserve selected environment values, or provide the proxy's audit logger. Standard streams remain inherited. These behaviors must be treated as explicit trust and usability boundaries.
 
 Use fanotify only as an optional event/permission monitor for cases that need file-level decision or audit data. It depends on kernel configuration and has blind spots, including mmap-related activity and filesystem-specific behavior. Queue overflow must be surfaced as loss of visibility, never reported as a clean audit stream. Landlock remains the primary unprivileged file boundary.
 
@@ -61,11 +61,13 @@ Do not install a TLS interception certificate by default. A normal CONNECT proxy
 
 Policy is default-deny and declarative. Host patterns use exact DNS names or `*.suffix`, where the wildcard excludes the suffix apex. File permissions use explicit roots and rights rather than string matching on path prefixes. Resolve paths to kernel objects and use Landlock rules to reduce symlink and rename risks.
 
-Audit records contain time, action, process identity when available, canonical destination/path identity, policy rule, decision, and reason. Never log file contents, HTTP bodies, authorization headers, proxy credentials, or environment values. Use a bounded queue with counters for dropped records, durable writes, rotation, and restrictive permissions. In enforcement mode, queue failure must not turn a deny into an allow.
+Proxy audit records are JSONL with time, event ID, interaction ID, process ID and process-instance ID, action, result, normalized hostname, port, reason, and the exact matched hostname rule when one exists. They exclude request headers, payloads, credentials, client addresses, file contents, and environment values. A bounded 1024-record queue emits a loss notice when it overflows. Queue, write, flush, or rotation failures are reported; they do not change the proxy policy decision, but can make its audit trail incomplete. A rotation failure disables that sink rather than allowing unbounded file growth.
+
+Stdout remains the default sink. `--audit-file` selects an absolute path in a directory owned by the effective user or root and not writable by group or others. The file sink rejects symlink and hard-link targets, sets the log and `.lock` sidecar to 0600, and holds an exclusive advisory lock for cooperating instances. It validates and tightens existing backups before retaining them. It appends JSONL and rotates at 10 MiB, keeping three backups by default. `fsync()` runs at flush, including graceful SIGINT/SIGTERM shutdown, not after every record. Synchronous DNS resolution can delay worker shutdown and therefore the final flush. Stdout can be collected by systemd journald, but journal retention and rate limiting are configured outside the application. Shadow-MCP does not detect journal-side drops or provide a direct journald API sink.
 
 ## Current proxy behavior
 
-`shadow-mcp-proxy` implements a small HTTP/1.x CONNECT proxy. It binds to `127.0.0.1`, requires an allowlist file, permits only DNS names on port 443, caps completed request headers at 16 KiB, screens common IANA non-global/special-purpose addresses after DNS resolution, limits active clients, preserves tunnel half-closes, bounds blocked writes, and writes decision-only audit events to stdout. DNS resolution remains synchronous and does not have a hard deadline. It does not inspect TLS, parse ordinary HTTP requests, launch agents, or prevent direct network access around the proxy.
+`shadow-mcp-proxy` implements a small HTTP/1.x CONNECT proxy. It binds to `127.0.0.1`, requires an allowlist file, permits only DNS names on port 443, caps completed request headers at 16 KiB, screens common IANA non-global/special-purpose addresses after DNS resolution, limits active clients, preserves tunnel half-closes, bounds blocked writes, and writes structured decision-only JSONL to stdout or an optional protected rotating file. DNS resolution remains synchronous and does not have a hard deadline. It does not inspect TLS, parse ordinary HTTP requests, launch agents, or prevent direct network access around the proxy.
 
 ```sh
 ./build/shadow-mcp-proxy --allowlist examples/allowlist.txt --port 8765
@@ -79,7 +81,7 @@ The shell example is convenience wiring, not a bypass-resistant enforcement mode
 1. **MVP in this repository:** host policy, HTTPS CONNECT relay, SSRF-aware destination filtering, decision-only audit, and unit tests.
 2. **Read-only sandbox baseline (implemented):** Landlock ABI probing, explicit read/exclusion/executable grants, empty environment, inherited-FD hygiene, seccomp socket and io_uring filters, and integration tests for denied reads and path writes.
 3. **Connect-hook egress restriction (implemented, opt-in):** cgroup v2 placement and eBPF connect restriction to the broker endpoint, with effective-chain and migration checks. Full egress isolation still requires handling unconnected UDP and inherited sockets, potentially using a network namespace.
-4. **Audit hardening:** journald/JSONL sink, rotation, bounded queues, event loss alarms, process identity, and policy decision correlation.
+4. **Audit hardening (implemented):** structured JSONL, stdout and private local-file sinks, rotation, bounded queue and loss reporting, and process/interaction/policy correlation. Direct journald integration is not implemented.
 5. **Compatibility and release:** kernel capability matrix, secure upgrades, signed policies/binaries, fuzzing, sanitizers, threat-model review, and external security assessment.
 
 ## Acceptance criteria for enforcement claims
@@ -91,6 +93,7 @@ The shell example is convenience wiring, not a bypass-resistant enforcement mode
 - The proxy denies disallowed hostnames and ports and screens tested loopback, link-local, private, documentation, benchmarking, and reserved destination ranges.
 - Unsupported kernel features produce an explicit error instead of an unrestricted fallback.
 - Audit logs identify allow/deny decisions without capturing content or credentials, and report any event loss.
+- Audit tests validate JSONL serialization and correlation, queue-overflow notices, file permissions, rotation, symlink/hard-link rejection, stdout compatibility, and graceful flush. Journal-side rate-limit or retention drops remain outside application visibility.
 - Current regression tests cover malformed requests, the exact and exceeded header-size boundary, numeric address spellings, IPv6 special-prefix boundaries, tunnel half-closes, write backpressure, and Linux descriptor-pressure recovery.
 - Sandbox tests cover denied raw, packet, and Unix socket creation, denied Unix socketpairs, allowed TCP socket creation, clean environment, and inherited nonstandard-FD closure. Direct-connect policy remains future work.
 - Release-gate tests still need controlled DNS failures and answer filtering; policy-reload tests apply only if policy reload is implemented.
