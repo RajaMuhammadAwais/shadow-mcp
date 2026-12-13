@@ -44,13 +44,17 @@ void relay_bidirectional(int client, int upstream, int idle_timeout_ms, int writ
     bool client_read_open = true;
     bool upstream_read_open = true;
     std::array<char, kBufferSize> buffer{};
+    auto idle_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(idle_timeout_ms);
 
     while (client_read_open || upstream_read_open) {
         std::array<pollfd, 2> fds{{
             {client_read_open ? client : -1, static_cast<short>(client_read_open ? POLLIN : 0), 0},
             {upstream_read_open ? upstream : -1, static_cast<short>(upstream_read_open ? POLLIN : 0), 0},
         }};
-        const int ready = ::poll(fds.data(), fds.size(), idle_timeout_ms);
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            idle_deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) break;
+        const int ready = ::poll(fds.data(), fds.size(), static_cast<int>(remaining));
         if (ready < 0 && errno == EINTR) continue;
         if (ready <= 0) break;
 
@@ -77,6 +81,7 @@ void relay_bidirectional(int client, int upstream, int idle_timeout_ms, int writ
                         stop = true;
                         break;
                     }
+                    idle_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(idle_timeout_ms);
                 } else if (n == 0) {
                     source_read_open = false;
                     (void)::shutdown(destination, SHUT_WR);

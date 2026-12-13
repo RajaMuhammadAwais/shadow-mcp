@@ -16,8 +16,12 @@ bool public_ipv4(std::uint32_t ip) {
     if (b0 == 100 && b1 >= 64 && b1 <= 127) return false;  // Shared address space.
     if (b0 == 169 && b1 == 254) return false;              // Link-local.
     if (b0 == 172 && b1 >= 16 && b1 <= 31) return false;
-    if (b0 == 192 && (b1 == 0 || b1 == 168 || (b1 == 88 && b2 == 99) ||
-                      (b1 == 31 && b2 == 196) || (b1 == 52 && b2 == 193))) return false;
+    if (b0 == 192 && b1 == 0 && b2 == 0) {
+        const unsigned int b3 = ip & 0xff;
+        return b3 == 9 || b3 == 10;  // IANA marks these two /32 anycast assignments globally reachable.
+    }
+    if (b0 == 192 && b1 == 0 && b2 == 2) return false;  // 192.0.2.0/24, documentation.
+    if (b0 == 192 && (b1 == 168 || (b1 == 88 && b2 == 99))) return false;
     if (b0 == 198 && (b1 == 18 || b1 == 19 || (b1 == 51 && b2 == 100))) return false;
     if (b0 == 203 && b1 == 0 && b2 == 113) return false;
     return true;
@@ -52,6 +56,7 @@ bool is_public_destination(const sockaddr* address) {
     if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8) return false; // 2001:db8::/32
     if (bytes[0] == 0x20 && bytes[1] == 0x02) return false; // 2002::/16, 6to4
     if (bytes[0] == 0x3f && bytes[1] == 0xff && (bytes[2] & 0xf0) == 0x00) return false; // 3fff::/20 documentation
+    if (bytes[0] == 0x3f && bytes[1] == 0xfe) return false; // 3ffe::/16, reserved/returned by IANA
     return true;
 }
 

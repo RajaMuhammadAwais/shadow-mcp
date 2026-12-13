@@ -39,13 +39,15 @@ int main() {
     expect_v4("127.0.0.1", false);
     expect_v4("192.0.0.1", false);
     expect_v4("192.0.0.8", false);
-    expect_v4("192.0.0.9", false);
-    expect_v4("192.0.0.10", false);
+    expect_v4("192.0.0.9", true);
+    expect_v4("192.0.0.10", true);
     expect_v4("192.0.0.170", false);
     expect_v4("192.0.0.171", false);
     expect_v4("169.254.169.254", false);
     expect_v4("192.0.2.1", false);
     expect_v4("192.88.99.1", false);
+    expect_v4("192.31.196.1", true);
+    expect_v4("192.52.193.1", true);
     expect_v4("198.51.100.2", false);
     expect_v4("203.0.113.5", false);
     expect_v4("240.0.0.1", false);
@@ -65,7 +67,7 @@ int main() {
     expect_v6("2001:db8::1", false);
     expect_v6("2002::1", false);
     expect_v6("3ff0::1", true);
-    expect_v6("3ffe::1", true);
+    expect_v6("3ffe::1", false);
     expect_v6("3fff::1", false);
     expect_v6("3fff:0fff::1", false);
     expect_v6("3fff:1000::1", true);

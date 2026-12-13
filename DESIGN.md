@@ -6,6 +6,12 @@ Build a Linux-first, local agent sandbox with distinct enforcement planes. A lau
 
 A localhost HTTP proxy by itself is not a security boundary. An agent process can ignore `HTTP_PROXY` and create sockets directly. The proxy cannot report or stop direct socket attempts. The cgroup wrapper and proxy are separate commands and do not automatically integrate, but the wrapper limits IPv4/IPv6 `connect()` destinations to the configured IPv4 loopback TCP proxy endpoint. Do not claim comprehensive network isolation: unconnected UDP `sendto()` and inherited/pre-connected sockets remain outside these hooks.
 
+## Cross-platform target and current support
+
+The product goal is Windows, macOS, and Linux. This revision is Linux-first and has only been built/tested on Linux; the proxy and tunnel use POSIX APIs, while the launcher and its Landlock/seccomp/cgroup/eBPF controls are Linux-specific. Windows and macOS builds and native enforcement are not implemented or validated. This is an explicit scope boundary, not a claim that the existing binary is portable.
+
+Keep policy, configuration, and audit behavior shared where the APIs permit, but model network enforcement as OS-specific adapters. Stage delivery as (1) isolate and port the user-space core with native Windows/macOS build-and-test jobs; (2) validate opt-in enforcement adapters against each OS's permissions and bypass paths; (3) add install/uninstall and per-OS packaging only after runtime dependencies and signing requirements are tested. On Windows, evaluate WFP user-mode APIs before accepting the engineering and distribution cost of a callout driver. On macOS, design around Network Extension entitlements and transparent-proxy flow semantics; rejection must not fall back to direct communication. Linux controls remain separate Linux-only mechanisms. The primary source review and implementation constraints are in [`docs/research-notes.md`](docs/research-notes.md).
+
 ## Threat model
 
 Protect developer secrets and selected project files from an untrusted or compromised local MCP server or agent subprocess. Threats include a tool reading files outside its task scope, a malicious tool sending data to an unapproved domain, DNS rebinding or SSRF through the proxy, and accidental over-broad access. Assume the kernel and launcher are trusted. A same-user attacker that can ptrace or alter the launcher, a compromised kernel, root, or a process with equivalent privileges is outside the prototype's protection boundary.

@@ -2,6 +2,8 @@
 
 A Linux-first layered design is the right starting point. **A local proxy alone is not a firewall**: an agent can ignore `HTTP_PROXY` and open a direct socket. This repository contains a C++ HTTPS `CONNECT` broker, a default-deny host policy, an optional Linux Landlock/seccomp launcher, and an opt-in cgroup v2/eBPF wrapper for `connect()`-based egress restriction. The cgroup wrapper is not a complete firewall and has explicit kernel/host assumptions.
 
+The intended project target is Windows, macOS, and Linux, but the current implementation has only been built and tested on Linux. The proxy also depends on POSIX networking and file-descriptor APIs, so it is not yet a portable cross-platform core. Treat the goal and implementation status separately: no Windows or macOS build, native enforcement, package, or security claim is made today.
+
 ## Research findings that shape the design
 
 - The official MCP security guidance treats local MCP servers as potentially risky code. It recommends showing the command, obtaining explicit consent, sandboxing local servers, and minimizing their filesystem and network access. [1]
@@ -15,6 +17,14 @@ A Linux-first layered design is the right starting point. **A local proxy alone 
 - Linux cgroup socket-address BPF programs provide `connect4` and `connect6` attachment points. These are candidates for blocking direct sockets from the agent's cgroup. [8]
 - fanotify can make file permission decisions, but it has limitations such as missing some mmap-related activity and dropping events when its queue overflows. It should be treated as optional monitoring, not complete file telemetry. [6]
 - HTTP `CONNECT` establishes a TCP tunnel and relays bytes in both directions. Without TLS interception, the proxy can make decisions about the requested hostname and port, but cannot inspect HTTPS application content. [7]
+
+## Cross-platform design direction
+
+Share policy parsing, hostname matching, audit schemas, and protocol-independent tests where practical. Keep the enforcement API behind OS-specific adapters; do not pretend that Landlock, seccomp, cgroup BPF, environment variables, WFP, and Network Extension provide interchangeable coverage.
+
+On Windows, research WFP ALE authorization-connect and connect-redirect layers. Microsoft notes that a WFP user-mode application may avoid a callout driver; a driver requires a separate driver-development, test/debug, HLK, package, and signing/distribution effort. Begin with user-mode feasibility and an explicit proxy mode; defer a kernel callout until its necessity and lifecycle are demonstrated. On macOS, `NETransparentProxyProvider` is available starting in macOS 11 and depends on Network Extension entitlements and distribution setup. Its API documents that returning `false` for a new flow permits direct communication, so rejection must use correct fail-closed semantics. System extensions require signing and either Mac App Store distribution or notarization. These are platform constraints, not yet Shadow-MCP implementations.
+
+Keep Linux Landlock and cgroup/eBPF as optional Linux adapters. Landlock network rights are ABI- and port-scoped, while cgroup connect hooks do not cover every network path; neither is a cross-platform firewall abstraction. First make the shared proxy/policy buildable and testable across operating systems, then implement and test each native adapter independently. A GitHub Actions OS matrix can validate builds and portable behavior, but it cannot substitute for privileged Linux attach tests, Windows driver validation/signing, or macOS entitlement and notarization tests. Per-OS packages should follow verified build/install rules and runtime-dependency handling rather than be declared supported merely because CPack can generate packages. Primary documentation is collected in [research notes](docs/research-notes.md).
 
 ## Trust boundaries and threat model
 

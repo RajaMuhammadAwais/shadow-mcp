@@ -12,11 +12,14 @@
 #include <csignal>
 #include <cstring>
 #include <iostream>
+#include <pthread.h>
 #include <string>
 #include <thread>
 
 namespace {
 constexpr int kTestTimeoutMs = 2000;
+
+void ignore_test_signal(int) {}
 
 bool send_all(int fd, const std::string& data) {
     std::size_t sent = 0;
@@ -169,6 +172,48 @@ bool slow_destination_write_is_bounded() {
     if (!completed_in_time) std::cerr << "FAIL: blocked destination write did not time out\n";
     return completed_in_time;
 }
+
+bool signals_do_not_restart_idle_timeout() {
+    int client[2]{};
+    int upstream[2]{};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, client) < 0) return false;
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, upstream) < 0) {
+        ::close(client[0]); ::close(client[1]);
+        return false;
+    }
+
+    struct sigaction action {};
+    action.sa_handler = ignore_test_signal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    if (::sigaction(SIGUSR1, &action, nullptr) < 0) {
+        ::close(client[0]); ::close(client[1]);
+        ::close(upstream[0]); ::close(upstream[1]);
+        return false;
+    }
+
+    std::atomic<bool> done{false};
+    const auto started = std::chrono::steady_clock::now();
+    std::thread relay([&] {
+        shadow::detail::relay_bidirectional(client[0], upstream[0], 250, 100);
+        done.store(true);
+        ::close(client[0]);
+        ::close(upstream[0]);
+    });
+
+    const auto signal_deadline = started + std::chrono::milliseconds(240);
+    while (!done.load() && std::chrono::steady_clock::now() < signal_deadline) {
+        (void)::pthread_kill(relay.native_handle(), SIGUSR1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    relay.join();
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    ::close(client[1]); ::close(upstream[1]);
+
+    const bool passed = done.load() && elapsed < std::chrono::milliseconds(400);
+    if (!passed) std::cerr << "FAIL: repeated signals extended the tunnel idle timeout\n";
+    return passed;
+}
 }  // namespace
 
 int main() {
@@ -179,6 +224,8 @@ int main() {
     if (payload_is_forwarded_before_fin()) std::cout << "PASS: buffered payload forwarded before FIN\n";
     else ok = false;
     if (slow_destination_write_is_bounded()) std::cout << "PASS: slow destination write is bounded\n";
+    else ok = false;
+    if (signals_do_not_restart_idle_timeout()) std::cout << "PASS: signals do not restart idle timeout\n";
     else ok = false;
     return ok ? 0 : 1;
 }

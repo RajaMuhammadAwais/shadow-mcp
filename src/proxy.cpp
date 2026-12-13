@@ -295,6 +295,17 @@ int run_proxy(const std::string& allowlist_path, unsigned short port, shadow::Au
                     continue;
                 }
                 if (accept_error == ECONNABORTED) continue;
+#if defined(__linux__)
+                // Linux can surface pending TCP network errors directly from accept(2).
+                // Treat them like a transient failed connection, not a server failure.
+                if (accept_error == ENETDOWN || accept_error == EPROTO ||
+                    accept_error == ENOPROTOOPT || accept_error == EHOSTDOWN ||
+                    accept_error == ENONET || accept_error == EHOSTUNREACH ||
+                    accept_error == EOPNOTSUPP || accept_error == ENETUNREACH) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    continue;
+                }
+#endif
                 if (accept_error == EMFILE || accept_error == ENFILE) {
                     if (!descriptor_pressure_logged) {
                         std::cerr << "accept4 temporarily unavailable: " << std::strerror(accept_error) << '\n';

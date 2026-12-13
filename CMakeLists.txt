@@ -80,6 +80,7 @@ if(BUILD_TESTING)
     target_link_libraries(tunnel_tests PRIVATE pthread)
     target_compile_options(tunnel_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME tunnel_tests COMMAND tunnel_tests)
+    set_tests_properties(tunnel_tests PROPERTIES TIMEOUT 10)
 
     add_executable(audit_tests tests/audit_test.cpp)
     target_link_libraries(audit_tests PRIVATE shadow_audit pthread)

@@ -1,6 +1,6 @@
 # Shadow-MCP: AI Agent Firewall for MCP Servers
 
-Shadow-MCP is a Linux-first AI agent security project for local MCP servers and developer tools. It provides a C++ HTTPS `CONNECT` proxy with default-deny hostname allowlists and IANA-informed destination screening, a Linux Landlock/seccomp filesystem and syscall launcher, and an optional cgroup v2/eBPF wrapper for limiting socket `connect()` destinations. These components remain separate and are not a complete host firewall.
+Shadow-MCP is an early AI-agent security project for local MCP servers and developer tools, with a long-term target of Windows, macOS, and Linux. The current implementation is Linux-first and has only been built and tested on Linux. It provides a C++ HTTPS `CONNECT` proxy with default-deny hostname allowlists and IANA-informed destination screening, a Linux Landlock/seccomp filesystem and syscall launcher, and an optional cgroup v2/eBPF wrapper for limiting socket `connect()` destinations. These components remain separate and are not a complete host firewall.
 
 ![Shadow-MCP threat story](docs/shadow-mcp-threat-story.gif)
 
@@ -20,6 +20,12 @@ This is deliberately not a complete network firewall: unconnected UDP `sendto()`
 Landlock's filesystem policy does not conceal filenames in readable directories: directory listing is allowed, while file contents are granted individually. Symlinks and special files receive no read grant. `--deny-read` excludes the selected path and matching inode (including hard-link aliases) from the rules it creates; it must be inside an `--allow-read` root. Paths outside every read root are denied by default. The launcher preserves stdin, stdout, and stderr. Data or access already carried through those streams is outside the path policy; a stream may refer to a pre-opened file or socket. Landlock does not restrict filesystem objects opened before enforcement, and seccomp does not revoke an already-open socket descriptor. Treat standard streams as explicit grants and do not connect them to sensitive files or unauthorized sockets.
 
 This is an early research prototype, not a production security product. The kernel and launcher are trusted. Root, a compromised kernel, or a same-privilege attacker able to alter or debug the launcher are outside the protection boundary. The proxy binds to `127.0.0.1`, requires an explicit hostname allowlist, accepts HTTP/1.x `CONNECT` requests to TCP port 443, rejects IP literals and local names, screens common special-purpose destination ranges after DNS resolution, and emits structured JSONL to stdout or an optional private file. It does not decrypt TLS or inspect HTTPS request data. DNS resolution still uses synchronous `getaddrinfo()` and is not covered by the TCP connect-attempt timeout.
+
+## Windows, macOS, and Linux support status
+
+Cross-platform support is a project goal, not a current compatibility claim. The proxy and tunnel currently use POSIX networking and descriptor APIs; the sandbox launcher, Landlock, seccomp, cgroup v2, and eBPF components are Linux-specific. Windows and macOS builds, native enforcement adapters, installers, and CI tests have not been implemented or validated. Do not treat the proxy’s environment variables as system-wide enforcement.
+
+The research-backed path is to separate shared policy, configuration, and audit logic from OS-specific enforcement. Windows work should first evaluate user-mode Windows Filtering Platform APIs before taking on a WFP callout driver and its driver build, test, signing, and distribution requirements. macOS work should evaluate Network Extension transparent-proxy behavior, entitlements, approval, and notarization; an unhandled transparent-proxy flow can proceed directly to its destination. Linux Landlock/eBPF remains Linux-only. Add per-OS packages only after install rules, runtime dependencies, and platform signing requirements are validated. See [the research notes](docs/research-notes.md) for primary sources and phased design constraints.
 
 ## Automatically discover runtime dependencies
 
