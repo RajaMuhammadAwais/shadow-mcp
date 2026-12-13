@@ -1,0 +1,48 @@
+name: CodeQL
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze C and C++
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4.39.6
+        with:
+          languages: c-cpp
+          build-mode: manual
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential cmake libbpf-dev pkg-config python3
+
+      - name: Build all C and C++ targets for analysis
+        run: |
+          cmake -S . -B build/codeql \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSHADOW_ENABLE_CGROUP_EGRESS=ON
+          cmake --build build/codeql --parallel 2
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4.39.6
