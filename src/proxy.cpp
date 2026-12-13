@@ -2,6 +2,7 @@
 #include "shadow/audit.hpp"
 #include "shadow/policy.hpp"
 #include "shadow/tunnel.hpp"
+#include "socket_compat.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -53,7 +54,7 @@ void stop_clients() {
 bool send_all(int fd, const char* data, std::size_t size) {
     std::size_t sent = 0;
     while (sent < size) {
-        const auto n = ::send(fd, data + sent, size - sent, MSG_NOSIGNAL);
+        const auto n = ::send(fd, data + sent, size - sent, shadow::detail::send_no_sigpipe_flag());
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         sent += static_cast<std::size_t>(n);
@@ -92,7 +93,7 @@ int connect_public(const std::string& host, unsigned short port, std::string& re
         if (!shadow::is_public_destination(item->ai_addr)) continue;
         saw_public = true;
         if (std::chrono::steady_clock::now() >= connect_deadline) break;
-        int fd = ::socket(item->ai_family, item->ai_socktype | SOCK_CLOEXEC, item->ai_protocol);
+        int fd = shadow::detail::create_socket_cloexec(item->ai_family, item->ai_socktype, item->ai_protocol);
         if (fd < 0) continue;
         const int old_flags = fcntl(fd, F_GETFL, 0);
         if (old_flags < 0 || fcntl(fd, F_SETFL, old_flags | O_NONBLOCK) < 0) {
@@ -252,7 +253,7 @@ int run_proxy(const std::string& allowlist_path, unsigned short port, shadow::Au
         stop_requested = 0;
         shadow::AuditLogger audit(std::move(audit_options));
         shadow::HostPolicy policy(read_allowlist(allowlist_path));
-        int server = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        int server = shadow::detail::create_socket_cloexec(AF_INET, SOCK_STREAM, 0);
         if (server < 0) throw std::runtime_error("socket() failed");
         int reuse = 1;
         (void)setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
@@ -287,7 +288,7 @@ int run_proxy(const std::string& allowlist_path, unsigned short port, shadow::Au
         bool accept_failed = false;
         bool descriptor_pressure_logged = false;
         while (!stop_requested) {
-            const int client = ::accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
+            const int client = shadow::detail::accept_socket_cloexec(server);
             if (client < 0) {
                 const int accept_error = errno;
                 if (accept_error == EINTR) {
@@ -308,13 +309,13 @@ int run_proxy(const std::string& allowlist_path, unsigned short port, shadow::Au
 #endif
                 if (accept_error == EMFILE || accept_error == ENFILE) {
                     if (!descriptor_pressure_logged) {
-                        std::cerr << "accept4 temporarily unavailable: " << std::strerror(accept_error) << '\n';
+                        std::cerr << "accept temporarily unavailable: " << std::strerror(accept_error) << '\n';
                         descriptor_pressure_logged = true;
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     continue;
                 }
-                std::cerr << "accept4 failed: " << std::strerror(accept_error) << '\n';
+                std::cerr << "accept failed: " << std::strerror(accept_error) << '\n';
                 accept_failed = true;
                 break;
             }

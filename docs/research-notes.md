@@ -104,3 +104,10 @@ Use a shared portable policy/configuration/audit layer and treat transparent enf
 
 
 - CMake `FindThreads`, checked 2026-12-13: `find_package(Threads)` and imported target `Threads::Threads` abstract the platform’s threading flags/library, including pthread flags on Unix-like systems and native thread support on Windows. CMake recommends preferring the pthread flag for new code and linking the imported target; the target has existed since CMake 3.1, below this project’s 3.16 minimum. This removes a build-system assumption only; it does not port POSIX socket/file APIs. Source: https://cmake.org/cmake/help/latest/module/FindThreads.html
+
+
+## macOS explicit-proxy build research (checked 2026-12-13)
+
+Apple’s archived `send(2)` manual documents that a failed stream send can raise `SIGPIPE`; its Networking Topics guide explicitly recommends setting `SO_NOSIGPIPE` with `setsockopt()` on sockets. A portable macOS path should therefore configure this option on created and accepted sockets rather than assume Linux’s `MSG_NOSIGNAL` flag. Apple’s `accept(2)` manual documents the BSD `accept()` call; this implementation can use `accept()` plus `fcntl(FD_CLOEXEC)` as its non-Linux descriptor-close-on-exec path while retaining Linux `accept4()` where available. Sources: https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/send.2.html ; https://developer.apple.com/library/archive/documentation/NetworkingInternet/Conceptual/NetworkingTopics/Articles/UsingSocketsandSocketStreams.html ; https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/accept.2.html ; https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setsockopt.2.html
+
+GitHub’s hosted-runners reference currently lists `macos-15` as a standard macOS runner label (Apple silicon); this supports a native CI build/test job, not any claim about Network Extension enforcement or release packaging. Source: https://docs.github.com/en/actions/reference/runners/github-hosted-runners

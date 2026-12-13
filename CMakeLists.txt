@@ -77,6 +77,12 @@ if(BUILD_TESTING)
     target_compile_options(address_policy_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME address_policy_tests COMMAND address_policy_tests)
 
+    add_executable(socket_compat_tests tests/socket_compat_test.cpp)
+    target_include_directories(socket_compat_tests PRIVATE src)
+    target_compile_options(socket_compat_tests PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    add_test(NAME socket_compat_tests COMMAND socket_compat_tests)
+    set_tests_properties(socket_compat_tests PROPERTIES TIMEOUT 10)
+
     add_executable(tunnel_tests tests/tunnel_test.cpp src/tunnel.cpp)
     target_include_directories(tunnel_tests PRIVATE include)
     target_link_libraries(tunnel_tests PRIVATE Threads::Threads)

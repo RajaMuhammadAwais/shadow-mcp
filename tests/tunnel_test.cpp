@@ -18,13 +18,18 @@
 
 namespace {
 constexpr int kTestTimeoutMs = 2000;
+#ifdef MSG_NOSIGNAL
+constexpr int kNoSigpipeSendFlag = MSG_NOSIGNAL;
+#else
+constexpr int kNoSigpipeSendFlag = 0;
+#endif
 
 void ignore_test_signal(int) {}
 
 bool send_all(int fd, const std::string& data) {
     std::size_t sent = 0;
     while (sent < data.size()) {
-        const auto n = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+        const auto n = ::send(fd, data.data() + sent, data.size() - sent, kNoSigpipeSendFlag);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         sent += static_cast<std::size_t>(n);
@@ -150,7 +155,7 @@ bool slow_destination_write_is_bounded() {
     std::size_t sent = 0;
     while (sent < payload.size()) {
         const auto n = ::send(client[1], payload.data() + sent, payload.size() - sent,
-                              MSG_NOSIGNAL | MSG_DONTWAIT);
+                              kNoSigpipeSendFlag);
         if (n > 0) {
             sent += static_cast<std::size_t>(n);
             continue;

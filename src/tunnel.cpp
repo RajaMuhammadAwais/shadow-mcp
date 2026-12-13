@@ -1,4 +1,5 @@
 #include "shadow/tunnel.hpp"
+#include "socket_compat.hpp"
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -7,17 +8,25 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
-#include <unistd.h>
+#include <fcntl.h>
 
 namespace shadow::detail {
 namespace {
 constexpr std::size_t kBufferSize = 16 * 1024;
 
+bool set_nonblocking(int fd) {
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return false;
+    if ((flags & O_NONBLOCK) != 0) return true;
+    return ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
 bool send_all(int fd, const char* data, std::size_t size, int timeout_ms) {
     std::size_t sent = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (sent < size) {
-        const auto n = ::send(fd, data + sent, size - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+        const auto n = ::send(fd, data + sent, size - sent,
+                              shadow::detail::send_no_sigpipe_flag());
         if (n > 0) {
             sent += static_cast<std::size_t>(n);
             continue;
@@ -41,6 +50,8 @@ bool send_all(int fd, const char* data, std::size_t size, int timeout_ms) {
 }  // namespace
 
 void relay_bidirectional(int client, int upstream, int idle_timeout_ms, int write_timeout_ms) {
+    if (!set_nonblocking(client) || !set_nonblocking(upstream)) return;
+
     bool client_read_open = true;
     bool upstream_read_open = true;
     std::array<char, kBufferSize> buffer{};
