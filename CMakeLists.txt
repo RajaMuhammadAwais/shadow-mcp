@@ -4,6 +4,8 @@ project(shadow_mcp_proxy VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(THREADS_PREFER_PTHREAD_FLAG TRUE)
+find_package(Threads REQUIRED)
 
 add_library(shadow_policy src/policy.cpp src/address_policy.cpp)
 target_include_directories(shadow_policy PUBLIC include)
@@ -14,7 +16,7 @@ target_include_directories(shadow_audit PUBLIC include)
 target_compile_options(shadow_audit PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
 add_executable(shadow-mcp-proxy src/main.cpp src/proxy.cpp src/tunnel.cpp)
-target_link_libraries(shadow-mcp-proxy PRIVATE shadow_policy shadow_audit pthread)
+target_link_libraries(shadow-mcp-proxy PRIVATE shadow_policy shadow_audit Threads::Threads)
 target_compile_options(shadow-mcp-proxy PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -57,7 +59,7 @@ if(SHADOW_ENABLE_CGROUP_EGRESS)
 
     add_executable(shadow-mcp-sandbox src/egress_main.cpp)
     add_dependencies(shadow-mcp-sandbox shadow-bpf-object)
-    target_link_libraries(shadow-mcp-sandbox PRIVATE PkgConfig::LIBBPF pthread)
+    target_link_libraries(shadow-mcp-sandbox PRIVATE PkgConfig::LIBBPF Threads::Threads)
     target_compile_options(shadow-mcp-sandbox PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
     target_compile_definitions(shadow-mcp-sandbox PRIVATE
         SHADOW_DEFAULT_BPF_OBJECT="${SHADOW_BPF_OBJECT}")
@@ -77,13 +79,13 @@ if(BUILD_TESTING)
 
     add_executable(tunnel_tests tests/tunnel_test.cpp src/tunnel.cpp)
     target_include_directories(tunnel_tests PRIVATE include)
-    target_link_libraries(tunnel_tests PRIVATE pthread)
+    target_link_libraries(tunnel_tests PRIVATE Threads::Threads)
     target_compile_options(tunnel_tests PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME tunnel_tests COMMAND tunnel_tests)
     set_tests_properties(tunnel_tests PROPERTIES TIMEOUT 10)
 
     add_executable(audit_tests tests/audit_test.cpp)
-    target_link_libraries(audit_tests PRIVATE shadow_audit pthread)
+    target_link_libraries(audit_tests PRIVATE shadow_audit Threads::Threads)
     target_compile_options(audit_tests PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
     add_test(NAME audit_tests COMMAND audit_tests)
 
