@@ -1,6 +1,6 @@
 # Shadow-MCP: AI Agent Firewall for MCP Servers
 
-Shadow-MCP is an early AI-agent security project for local MCP servers and developer tools, with a long-term target of Windows, macOS, and Linux. The current implementation is Linux-first and has only been built and tested on Linux. It provides a C++ HTTPS `CONNECT` proxy with default-deny hostname allowlists and IANA-informed destination screening, a Linux Landlock/seccomp filesystem and syscall launcher, and an optional cgroup v2/eBPF wrapper for limiting socket `connect()` destinations. These components remain separate and are not a complete host firewall.
+Shadow-MCP is an early AI-agent security project for local MCP servers and developer tools, with a long-term target of Windows, macOS, and Linux. The full sandbox and eBPF enforcement stack is Linux-only; the explicit C++ HTTPS `CONNECT` proxy and its six-test CTest subset have also built and passed in GitHub Actions on macOS 15 ([CI run](https://github.com/RajaMuhammadAwais/shadow-mcp/actions/runs/49142398885)). The proxy uses default-deny hostname allowlists and IANA-informed destination screening. These components remain separate and are not a complete host firewall.
 
 ![Shadow-MCP threat story](docs/shadow-mcp-threat-story.gif)
 
@@ -23,9 +23,9 @@ This is an early research prototype, not a production security product. The kern
 
 ## Windows, macOS, and Linux support status
 
-Cross-platform support is a project goal, not a current compatibility claim. The proxy and tunnel currently use POSIX networking and descriptor APIs; the sandbox launcher, Landlock, seccomp, cgroup v2, and eBPF components are Linux-specific. Windows and macOS builds, native enforcement adapters, installers, and CI tests have not been implemented or validated. Do not treat the proxy’s environment variables as system-wide enforcement.
+Cross-platform support remains incomplete. The default Linux build and CTest suite pass; live privileged cgroup/eBPF enforcement remains dependent on host delegation and is not implied by compile/test success. On macOS 15, GitHub Actions builds the explicit proxy and passes six CTest tests; this verifies that proxy build/test path only, not system-wide filtering, Network Extension enforcement, installation, signing, or notarization. Windows builds remain unimplemented and unvalidated. The proxy and tunnel use POSIX networking and descriptor APIs; the launcher, Landlock, seccomp, cgroup v2, and eBPF components are Linux-specific. Do not treat proxy environment variables as system-wide enforcement.
 
-The research-backed path is to separate shared policy, configuration, and audit logic from OS-specific enforcement. Windows work should first evaluate user-mode Windows Filtering Platform APIs before taking on a WFP callout driver and its driver build, test, signing, and distribution requirements. macOS work should evaluate Network Extension transparent-proxy behavior, entitlements, approval, and notarization; an unhandled transparent-proxy flow can proceed directly to its destination. Linux Landlock/eBPF remains Linux-only. Add per-OS packages only after install rules, runtime dependencies, and platform signing requirements are validated. See [the research notes](docs/research-notes.md) for primary sources and phased design constraints.
+The next portability step is a Windows build/test path, followed by independently researched and validated OS-specific enforcement. Windows work should first evaluate user-mode Windows Filtering Platform APIs before taking on a WFP callout driver and its driver build, test, signing, and distribution requirements. macOS system enforcement still requires a separate Network Extension design, entitlements, approval, and notarization; an unhandled transparent-proxy flow can proceed directly to its destination. Linux Landlock/eBPF remains Linux-only. Add per-OS packages only after install rules, runtime dependencies, and platform signing requirements are validated. See [the research notes](docs/research-notes.md) for primary sources and phased design constraints.
 
 ## Automatically discover runtime dependencies
 
@@ -97,7 +97,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-CTest runs the policy, address-policy, tunnel, and audit tests. When Python 3 is available, it also runs the proxy smoke test and, on Linux, the file-descriptor-pressure and sandbox smoke tests. The audit tests check JSONL structure, interaction and policy correlation, queue-loss reporting, file permissions, rotation, unsafe targets, FIFO rejection, and pre-existing backup protection. The proxy smoke test checks stdout compatibility and the file sink. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. The privileged eBPF smoke test is added only when the optional build is enabled; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
+CTest runs the policy, address-policy, socket-compatibility, tunnel, and audit tests; Linux also adds ELF dependency tests. When Python 3 is available, it adds `proxy_smoke` and, on Linux, `proxy_fd_pressure` and `sandbox_smoke`. The audit tests check JSONL structure, interaction and policy correlation, queue-loss reporting, file permissions, rotation, unsafe targets, FIFO rejection, and pre-existing backup protection. The proxy smoke test checks stdout compatibility and the file sink. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. With Python 3 and the optional eBPF build enabled, CTest also adds the privileged smoke test; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
 
 The default build does not depend on libbpf or clang. To enable the optional cgroup egress wrapper, install the additional development tools and rebuild:
 
@@ -107,7 +107,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHADOW_ENABLE_CGROUP_EGRESS=ON
 cmake --build build --parallel
 ```
 
-Or build the proxy and its unit tests directly with GCC or Clang:
+Or build the proxy and selected tests directly with GCC or Clang:
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wconversion -Iinclude \
@@ -120,10 +120,13 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/tunnel_test.cpp src/tunnel.cpp -pthread -o tunnel_tests
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/audit_test.cpp src/audit.cpp -pthread -o audit_tests
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Isrc \
+  tests/socket_compat_test.cpp -o socket_compat_tests
 ./policy_tests
 ./address_policy_tests
 ./tunnel_tests
 ./audit_tests
+./socket_compat_tests
 python3 tests/proxy_smoke.py ./shadow-mcp-proxy
 # Linux-only: exercise recovery after file-descriptor exhaustion.
 python3 tests/proxy_fd_pressure.py ./shadow-mcp-proxy

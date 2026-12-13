@@ -97,7 +97,7 @@ def main():
         import os
         os.unlink(policy_path)
 
-    if "accept4 temporarily unavailable" not in stderr:
+    if "accept temporarily unavailable" not in stderr:
         raise RuntimeError(f"test did not observe EMFILE/ENFILE handling; stderr={stderr!r}; stdout={stdout!r}")
     print("PASS: listener survived descriptor exhaustion and recovered after client sockets closed")
 

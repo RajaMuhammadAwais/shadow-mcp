@@ -38,6 +38,31 @@ jobs:
       - name: Test
         run: ctest --test-dir build/default --output-on-failure
 
+  macos-explicit-proxy-build-test:
+    name: macOS explicit-proxy build and tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+
+      - name: Verify toolchain
+        run: |
+          cmake --version
+          python3 --version
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build/macos
+          -DCMAKE_BUILD_TYPE=Release
+          -DSHADOW_ENABLE_CGROUP_EGRESS=OFF
+
+      - name: Build
+        run: cmake --build build/macos --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build/macos --output-on-failure
+
   cgroup-ebpf-build-test:
     name: Optional cgroup eBPF build and tests
     runs-on: ubuntu-24.04
