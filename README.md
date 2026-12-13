@@ -97,7 +97,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-CTest runs the policy, address-policy, tunnel, and audit tests. When Python 3 is available, it also runs the proxy smoke test and, on Linux, the file-descriptor-pressure and sandbox smoke tests. The audit tests check JSONL structure, interaction and policy correlation, queue-loss reporting, file permissions, rotation, unsafe targets, FIFO rejection, and pre-existing backup protection. The proxy smoke test checks stdout compatibility and the file sink. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. The privileged eBPF smoke test is added only when the optional build is enabled; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
+CTest runs the policy, address-policy, socket-compatibility, tunnel, and audit tests; Linux also adds ELF dependency tests. When Python 3 is available, it adds `proxy_smoke` and, on Linux, `proxy_fd_pressure` and `sandbox_smoke`. The audit tests check JSONL structure, interaction and policy correlation, queue-loss reporting, file permissions, rotation, unsafe targets, FIFO rejection, and pre-existing backup protection. The proxy smoke test checks stdout compatibility and the file sink. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. With Python 3 and the optional eBPF build enabled, CTest also adds the privileged smoke test; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
 
 The default build does not depend on libbpf or clang. To enable the optional cgroup egress wrapper, install the additional development tools and rebuild:
 
@@ -107,7 +107,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHADOW_ENABLE_CGROUP_EGRESS=ON
 cmake --build build --parallel
 ```
 
-Or build the proxy and its unit tests directly with GCC or Clang:
+Or build the proxy and selected tests directly with GCC or Clang:
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wconversion -Iinclude \
@@ -120,10 +120,13 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/tunnel_test.cpp src/tunnel.cpp -pthread -o tunnel_tests
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude \
   tests/audit_test.cpp src/audit.cpp -pthread -o audit_tests
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Isrc \
+  tests/socket_compat_test.cpp -o socket_compat_tests
 ./policy_tests
 ./address_policy_tests
 ./tunnel_tests
 ./audit_tests
+./socket_compat_tests
 python3 tests/proxy_smoke.py ./shadow-mcp-proxy
 # Linux-only: exercise recovery after file-descriptor exhaustion.
 python3 tests/proxy_fd_pressure.py ./shadow-mcp-proxy
