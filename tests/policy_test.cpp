@@ -1,3 +1,7 @@
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
+
 #include "shadow/policy.hpp"
 
 #include <cstdlib>
@@ -7,6 +11,24 @@
 #include <vector>
 
 namespace {
+#ifdef _WIN32
+class WinsockSession {
+public:
+    WinsockSession() {
+        WSADATA data{};
+        const int result = ::WSAStartup(MAKEWORD(2, 2), &data);
+        if (result != 0) {
+            throw std::runtime_error("WSAStartup failed with error " + std::to_string(result));
+        }
+    }
+
+    ~WinsockSession() { ::WSACleanup(); }
+
+    WinsockSession(const WinsockSession&) = delete;
+    WinsockSession& operator=(const WinsockSession&) = delete;
+};
+#endif
+
 void expect(bool condition, const std::string& name) {
     if (!condition) {
         std::cerr << "FAIL: " << name << '\n';
@@ -17,6 +39,9 @@ void expect(bool condition, const std::string& name) {
 }
 
 int main() {
+#ifdef _WIN32
+    [[maybe_unused]] WinsockSession winsock_session;
+#endif
     const shadow::HostPolicy policy({"api.example.com", "*.trusted.test"});
     expect(policy.evaluate("API.EXAMPLE.COM.", 443).allowed, "case and trailing-dot normalization");
     expect(policy.evaluate("API.EXAMPLE.COM.", 443).normalized_host == "api.example.com",

@@ -114,3 +114,12 @@ GitHub’s hosted-runners reference currently lists `macos-15` as a standard mac
 
 
 The GitHub Actions CI workflow completed successfully for commit `e32547c97ca987095f7dedcf9c1f1e69b35ee527` on 2026-12-13. Its `macos-15` job configured and built the project, then passed all 6 CTest tests (`policy_tests`, `address_policy_tests`, `socket_compat_tests`, `tunnel_tests`, `audit_tests`, and `proxy_smoke`); the same run also passed Linux default and sanitizer jobs. This verifies only the current explicit-proxy build/test paths on those hosted runners. It does not validate macOS Network Extension enforcement, Windows, installer/signing, or privileged Linux cgroup enforcement. CI run: https://github.com/RajaMuhammadAwais/shadow-mcp/actions/runs/49142398885
+
+
+## Windows shared policy-core build research (checked 2026-12-13)
+
+Microsoft documents that successful `WSAStartup` must precede Winsock functions such as `getaddrinfo`, and each successful startup call must be balanced by `WSACleanup`. `InetPton` is a special case for test-address parsing: Microsoft states that converting an IPv4/IPv6 text address does not require the Winsock DLL to be initialized. It is declared through `ws2tcpip.h` and links through `Ws2_32.lib`. A future Windows network path still needs an explicit startup/cleanup lifetime around Winsock operations. Sources: https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-wsastartup ; https://learn.microsoft.com/en-us/windows/win32/api/ws2tcpip/nf-ws2tcpip-getaddrinfo ; https://learn.microsoft.com/en-us/windows/win32/api/ws2tcpip/nf-ws2tcpip-inet_pton
+
+Winsock socket failures use Windows socket error values retrieved with `WSAGetLastError`; Microsoft documents separate values such as `WSAEWOULDBLOCK` and `WSAEINPROGRESS`. POSIX `errno` handling therefore cannot be reused as-is. Microsoft documents `ioctlsocket` with `FIONBIO` for changing socket blocking mode; this is not a drop-in for the project's current `fcntl` and `poll` code. Sources: https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2 ; https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-ioctlsocket
+
+GitHub lists `windows-2025` as a standard hosted runner label for public repositories, so CI can validate a native Windows CMake build/test job. That runner does not imply native proxy or WFP enforcement support. Source: https://docs.github.com/en/actions/reference/runners/github-hosted-runners
