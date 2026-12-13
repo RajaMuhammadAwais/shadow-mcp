@@ -90,7 +90,9 @@ jobs:
       - name: Build
         run: cmake --build build/sanitizers --parallel 2
 
-      - name: Test instrumented policy, tunnel, and proxy paths
+      # sandbox_smoke runs an instrumented child under Landlock, which blocks LeakSanitizer's /proc task scan.
+      # The default build-test job still runs the sandbox smoke test without sanitizers.
+      - name: Test all sanitizer-compatible targets
         run: >-
           ctest --test-dir build/sanitizers --output-on-failure
-          -R '^(policy_tests|address_policy_tests|tunnel_tests|proxy_smoke)$'
+          -E '^sandbox_smoke$'
