@@ -1,6 +1,6 @@
 # Shadow-MCP: AI Agent Firewall for MCP Servers
 
-Shadow-MCP is an early AI-agent security project for local MCP servers and developer tools, with a long-term target of Windows, macOS, and Linux. The full sandbox and eBPF enforcement stack is Linux-only; the explicit C++ HTTPS `CONNECT` proxy and its six-test CTest subset have also built and passed in GitHub Actions on macOS 15 ([CI run](https://github.com/RajaMuhammadAwais/shadow-mcp/actions/runs/49142398885)). The proxy uses default-deny hostname allowlists and IANA-informed destination screening. These components remain separate and are not a complete host firewall.
+Shadow-MCP is an early AI-agent security project for local MCP servers and developer tools, with a long-term target of Windows, macOS, and Linux. The full sandbox and eBPF enforcement stack is Linux-only; the explicit C++ HTTPS `CONNECT` proxy and its six-test CTest subset have also built and passed in GitHub Actions on macOS 15 ([CI run](https://github.com/RajaMuhammadAwais/shadow-mcp/actions/runs/49142398885)). Windows CI currently validates only the shared hostname and address-policy targets. The proxy uses default-deny hostname allowlists and IANA-informed destination screening. These components remain separate and are not a complete host firewall.
 
 ![Shadow-MCP threat story](docs/shadow-mcp-threat-story.gif)
 
@@ -23,9 +23,9 @@ This is an early research prototype, not a production security product. The kern
 
 ## Windows, macOS, and Linux support status
 
-Cross-platform support remains incomplete. The default Linux build and CTest suite pass; live privileged cgroup/eBPF enforcement remains dependent on host delegation and is not implied by compile/test success. On macOS 15, GitHub Actions builds the explicit proxy and passes six CTest tests; this verifies that proxy build/test path only, not system-wide filtering, Network Extension enforcement, installation, signing, or notarization. Windows builds remain unimplemented and unvalidated. The proxy and tunnel use POSIX networking and descriptor APIs; the launcher, Landlock, seccomp, cgroup v2, and eBPF components are Linux-specific. Do not treat proxy environment variables as system-wide enforcement.
+Cross-platform support remains incomplete. The default Linux build and CTest suite pass; live privileged cgroup/eBPF enforcement remains dependent on host delegation and is not implied by compile/test success. On macOS 15, GitHub Actions builds the explicit proxy and passes six CTest tests; this verifies that proxy build/test path only, not system-wide filtering, Network Extension enforcement, installation, signing, or notarization. On Windows, GitHub Actions builds the shared policy core and passes `policy_tests` and `address_policy_tests` on `windows-2025` ([CI run](https://github.com/RajaMuhammadAwais/shadow-mcp/actions/runs/49145585996)). This job does not build or test the proxy, tunnel, audit sink, native enforcement, or packages. The proxy and tunnel use POSIX networking and descriptor APIs; the audit sink uses Unix-specific file APIs. The launcher, Landlock, seccomp, cgroup v2, and eBPF components are Linux-specific. Do not treat proxy environment variables as system-wide enforcement.
 
-The next portability step is a Windows build/test path, followed by independently researched and validated OS-specific enforcement. Windows work should first evaluate user-mode Windows Filtering Platform APIs before taking on a WFP callout driver and its driver build, test, signing, and distribution requirements. macOS system enforcement still requires a separate Network Extension design, entitlements, approval, and notarization; an unhandled transparent-proxy flow can proceed directly to its destination. Linux Landlock/eBPF remains Linux-only. Add per-OS packages only after install rules, runtime dependencies, and platform signing requirements are validated. See [the research notes](docs/research-notes.md) for primary sources and phased design constraints.
+The next Windows portability step is to extend build/test coverage from the shared policy core to the proxy, tunnel, and audit components after porting their platform-specific socket and file APIs. Then research and validate OS-specific enforcement separately. Windows work should first evaluate user-mode Windows Filtering Platform APIs before taking on a WFP callout driver and its driver build, test, signing, and distribution requirements. macOS system enforcement still requires a separate Network Extension design, entitlements, approval, and notarization; an unhandled transparent-proxy flow can proceed directly to its destination. Linux Landlock/eBPF remains Linux-only. Add per-OS packages only after install rules, runtime dependencies, and platform signing requirements are validated. See [the research notes](docs/research-notes.md) for primary sources and phased design constraints.
 
 ## Automatically discover runtime dependencies
 
@@ -98,6 +98,14 @@ ctest --test-dir build --output-on-failure
 ```
 
 CTest runs the policy, address-policy, socket-compatibility, tunnel, and audit tests; Linux also adds ELF dependency tests. When Python 3 is available, it adds `proxy_smoke` and, on Linux, `proxy_fd_pressure` and `sandbox_smoke`. The audit tests check JSONL structure, interaction and policy correlation, queue-loss reporting, file permissions, rotation, unsafe targets, FIFO rejection, and pre-existing backup protection. The proxy smoke test checks stdout compatibility and the file sink. The sandbox test checks allowed and denied reads (including `.env` and SSH-key examples), path-based write denial, clean environment, descriptor closure, socket filters, and allowed TCP socket creation. With Python 3 and the optional eBPF build enabled, CTest also adds the privileged smoke test; it skips unless `SHADOW_CGROUP_ROOT` names a writable delegated cgroup v2 parent and the host permits BPF attach/query.
+
+The Windows CI job currently validates only the shared policy core. To reproduce its build and test scope on a Windows runner with CMake and MSVC:
+
+```powershell
+cmake -S . -B build/windows -DSHADOW_ENABLE_CGROUP_EGRESS=OFF
+cmake --build build/windows --config Release --parallel 2 --target policy_tests address_policy_tests
+ctest --test-dir build/windows -C Release --output-on-failure -R "policy_tests|address_policy_tests"
+```
 
 The default build does not depend on libbpf or clang. To enable the optional cgroup egress wrapper, install the additional development tools and rebuild:
 
